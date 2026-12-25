@@ -89,3 +89,7 @@ python -m unittest
 `estado.json` guarda las MAC y los dominios visitados. El archivo `.gitignore` evita subirlo, igual que las credenciales y las alertas.
 
 Hecho con ayuda de Claude, que escribió el código. Yo definí el objetivo, instalé y configuré todo en mi red y lo probé.
+
+## Licencia
+
+Código abierto con licencia [MIT](LICENSE).
