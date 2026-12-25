@@ -1,0 +1,8 @@
+# Datos privados que el script crea en esta carpeta: nunca se suben
+estado.json
+estado.tmp
+secretos.dat
+alertas.txt
+ultima-revision.txt
+tarea.xml
+__pycache__/
