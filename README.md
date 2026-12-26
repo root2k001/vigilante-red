@@ -10,7 +10,7 @@ Quería saber qué equipos se conectan a mi red, a qué dominios va mi PC y ente
 
 ## Cómo funciona
 
-![Esquema: la PC busca equipos en la red, lee los dominios de AdGuard Home, consulta los nuevos con la IA y muestra un aviso](docs/esquema.svg)
+![Esquema: la PC busca equipos en la red, lee los dominios de AdGuard Home, consulta los nuevos con la IA y avisa en Windows y por WhatsApp](docs/esquema.svg)
 
 1. Hace ping a toda la red y lee la tabla ARP para saber qué equipos responden. Los compara con los que ya conoce.
 2. Lee el registro de AdGuard Home y separa los dominios que nunca había visto.
@@ -60,7 +60,7 @@ python vigilante.py --programar       la repite cada hora con la sesión abierta
 
 La primera lectura guarda los dominios como conocidos sin revisarlos. Con `--repasar`, la IA los revisa también.
 
-Los avisos por WhatsApp son opcionales y están apagados. Usan la API oficial de Meta: escriben cuando hay alertas y mandan un resumen al día. Llevan la fecha, cuántos equipos y dominios nuevos hubo y el tipo de alerta, nunca nombres, IP, MAC ni dominios. Todavía no he probado el script con Meta: la plantilla está en revisión. Cómo configurarlos está en [docs/whatsapp.md](docs/whatsapp.md).
+Los avisos por WhatsApp son opcionales y vienen apagados. Usan la API oficial de Meta: escriben cuando hay alertas y mandan un resumen al día. Llevan la fecha, cuántos equipos y dominios nuevos hubo y el tipo de alerta, nunca nombres, IP, MAC ni dominios. Ya envié un mensaje de prueba con el script y llegó a mi WhatsApp. Cómo configurarlos está en [docs/whatsapp.md](docs/whatsapp.md).
 
 Las pruebas automáticas usan datos inventados y no tocan la red:
 

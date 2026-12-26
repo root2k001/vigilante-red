@@ -41,18 +41,18 @@ AdGuard Home responde las consultas DNS y guarda un registro de los dominios.
 
 La clave de la API es exclusiva del script. Solo puede hacer peticiones a los modelos y tiene un límite de gasto mensual.
 
-## 6. Preparar los avisos por WhatsApp
+## 6. Activar los avisos por WhatsApp
 
 Usé la API oficial de Meta con su número de prueba, y el mensaje de muestra llegó. Para avisar por iniciativa propia, el script necesita una plantilla aprobada.
 
 - **Primera versión.** Meta advirtió que rechazaría la plantilla como «Utilidad».
-- **Corrección.** La reescribí para dejar claro que es el aviso de un servicio que yo activé. Quedó en revisión.
+- **Corrección.** La reescribí para dejar claro que es el aviso de un servicio que yo activé. Meta la aprobó.
+- **Error 10, de permisos.** La primera prueba falló aunque el token tenía el permiso de envío. El número tiene dos cuentas, la de WhatsApp y la de mensajería, y el usuario del sistema solo tenía acceso a la primera. Al darle acceso a la segunda, el mensaje salió con el mismo token.
 
 La plantilla y los pasos están en [whatsapp.md](whatsapp.md).
 
 ## Próximos pasos
 
-- Hacer la prueba real de WhatsApp cuando Meta apruebe la plantilla.
 - Identificar los equipos que faltan.
 - Ver los dominios de más equipos. Las opciones están en [dns.md](dns.md).
 

@@ -94,15 +94,24 @@ def guardar_secretos(secretos):
     SECRETOS.write_bytes(cifrado_windows("CryptProtectData", json.dumps(secretos).encode()))
 
 
+def pedir_digitos(pregunta, minimo, maximo):
+    """Repite la pregunta hasta recibir solo dígitos. Acepta espacios, guiones y el signo + del número."""
+    while True:
+        valor = re.sub(r"[\s+()-]", "", input(pregunta))
+        if valor.isdecimal() and minimo <= len(valor) <= maximo:
+            return valor
+        print(f"  Eso no es válido: deben ser entre {minimo} y {maximo} dígitos. Inténtalo otra vez.")
+
+
 def configurar_whatsapp():
     if os.name != "nt":
         sys.exit("--configurar-whatsapp solo funciona en Windows.")
-    print("Nada de esto se ve al pegarlo. Usa un solo clic derecho y Enter.")
+    print("El token no se ve al pegarlo: usa un solo clic derecho y Enter. Los otros dos datos sí se ven.")
     token = getpass.getpass("Token de acceso de Meta: ").strip()
-    identificador = getpass.getpass("Identificador del número de teléfono (Phone number ID): ").strip()
-    numero = re.sub(r"\D", "", getpass.getpass("Tu número de WhatsApp, con código de país: "))
-    if not token or not identificador.isdigit() or not 8 <= len(numero) <= 15:
-        sys.exit("Falta el token, o el identificador o el número no son válidos. No guardé nada.")
+    if len(token) < 50 or re.search(r"\s", token):
+        sys.exit("Eso no parece un token de Meta: es un texto largo y sin espacios. No guardé nada.")
+    identificador = pedir_digitos("Identificador del número de teléfono (Phone number ID): ", 10, 20)
+    numero = pedir_digitos("Tu número de WhatsApp, con código de país: ", 8, 15)
     guardar_secretos(leer_secretos() | dict(zip(WHATSAPP, (token, identificador, numero))))
     print("Guardado y cifrado. Todavía no envié nada. Pruébalo con: python vigilante.py --probar-whatsapp")
 
@@ -297,14 +306,18 @@ def enviar_whatsapp(equipos, dominios, tipos):
             return ""
     except urllib.error.HTTPError as error:
         try:
-            codigo = json.load(error)["error"]["code"]
+            detalle = json.load(error)["error"]
+            codigo = detalle["code"]
+            original = f"{detalle.get('message', '')} [{codigo}/{detalle.get('error_subcode', '-')}]"
         except (ValueError, KeyError, TypeError):
-            codigo = f"HTTP {error.code}"
-        motivos = {190: "el token venció o no es válido", 131030: "tu número no está en la lista de destinatarios",
+            codigo, original = f"HTTP {error.code}", "sin detalle"
+        permiso = "falta un permiso: revisa el token y el acceso a la cuenta de WhatsApp y a la de mensajería"
+        motivos = {10: permiso, 200: permiso, 190: "el token venció o no es válido",
+                   131030: "tu número no está en la lista de destinatarios",
                    132001: f"la plantilla {PLANTILLA} no existe en idioma {IDIOMA} o aún no está aprobada",
                    132000: f"la plantilla {PLANTILLA} no tiene las 4 variables que envía el script",
                    131042: "Meta pide un método de pago"}
-        return motivos.get(codigo, f"Meta respondió con el error {codigo}")
+        return f"{motivos.get(codigo, 'Meta rechazó el envío')}. Respuesta de Meta: {original}"
     except OSError as error:
         return f"no pude conectar con Meta ({error})"
 
