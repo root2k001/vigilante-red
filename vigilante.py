@@ -305,10 +305,18 @@ def toca_resumen(ultimo, ahora):
     return dt.datetime.fromisoformat(ultimo) < corte
 
 
-def enviar_whatsapp(equipos, dominios, alertas):
+def resultado(alertas, sin_evaluar):
+    """Texto de la última variable de la plantilla. Si hay dominios en espera, no deja un «sin alertas» a secas."""
+    texto = " | ".join(alertas).rstrip(".") or "sin alertas nuevas"
+    if sin_evaluar:
+        siguen = "dominio sigue" if sin_evaluar == 1 else "dominios siguen"
+        texto += f"{' |' if alertas else ', pero'} {sin_evaluar} {siguen} sin evaluar por la IA"
+    return texto
+
+
+def enviar_whatsapp(equipos, dominios, alertas, sin_evaluar=0):
     """Manda las cantidades y el detalle de las alertas, nunca una MAC. Devuelve el fallo, o ""."""
-    valores = (dt.datetime.now().strftime("%d/%m %H:%M"), equipos, dominios,
-               " | ".join(alertas).rstrip(".") or "sin alertas nuevas")
+    valores = (dt.datetime.now().strftime("%d/%m %H:%M"), equipos, dominios, resultado(alertas, sin_evaluar))
     cuerpo = {
         "messaging_product": "whatsapp", "to": os.environ["WHATSAPP_NUMERO"], "type": "template",
         "template": {"name": PLANTILLA, "language": {"code": IDIOMA}, "components": [
@@ -339,8 +347,11 @@ def enviar_whatsapp(equipos, dominios, alertas):
 
 # --- Historial --------------------------------------------------------------
 
-def anotar_historial(equipos, dominios, alertas, fallo):
-    """Guarda la revisión y sus alertas. La primera vez trae las que ya estaban en alertas.txt."""
+def anotar_historial(equipos, dominios, alertas, fallo, sin_evaluar=()):
+    """Guarda la revisión, sus alertas y los dominios que la IA aún no evaluó.
+
+    La primera vez trae las alertas que ya estaban en alertas.txt.
+    """
     ahora = dt.datetime.now().strftime("%Y-%m-%d %H:%M")
     with closing(sqlite3.connect(HISTORIAL)) as base, base:
         base.execute("BEGIN")
@@ -352,6 +363,12 @@ def anotar_historial(equipos, dominios, alertas, fallo):
                 r"^(\d{4}-\d\d-\d\d \d\d:\d\d)  ((?:Equipo nuevo|Dominio con riesgo) .+)$", anteriores, re.M))
         base.execute("INSERT INTO revisiones VALUES (?, ?, ?, ?)", (ahora, equipos, dominios, fallo))
         base.executemany("INSERT INTO alertas VALUES (?, ?)", [(ahora, alerta) for alerta in alertas])
+        # Copia de la cola de la IA. Cada dominio conserva la fecha en que entró, y sale cuando ella lo evalúa.
+        base.execute("CREATE TABLE IF NOT EXISTS sin_evaluar (dominio TEXT PRIMARY KEY, fecha TEXT)")
+        fechas = dict(base.execute("SELECT dominio, fecha FROM sin_evaluar"))
+        base.execute("DELETE FROM sin_evaluar")
+        base.executemany("INSERT OR IGNORE INTO sin_evaluar VALUES (?, ?)",
+                         [(dominio, fechas.get(dominio, ahora)) for dominio in sin_evaluar])
 
 
 def ver_historial(texto):
@@ -362,7 +379,13 @@ def ver_historial(texto):
             "SELECT COUNT(*), COALESCE(SUM(fallo <> ''), 0), MIN(fecha) FROM revisiones").fetchone()
         filas = base.execute("SELECT fecha, texto FROM alertas WHERE instr(lower(texto), lower(?)) "
                              "ORDER BY fecha DESC, rowid DESC", (texto,)).fetchall()
+        # Un historial de la versión anterior no tiene esta tabla hasta la próxima revisión.
+        hay_cola = base.execute("SELECT 1 FROM sqlite_master WHERE name = 'sin_evaluar'").fetchone()
+        espera, primera = base.execute(
+            "SELECT COUNT(*), MIN(fecha) FROM sin_evaluar").fetchone() if hay_cola else (0, "")
     print(f"Revisiones desde {desde}: {total}, incompletas: {incompletas}.")
+    if espera:
+        print(f"Dominios sin evaluar por la IA: {espera}, el primero desde {primera}.")
     print(f"Alertas{f' con «{texto}»' if texto else ''}: {len(filas)}." + (" Las 30 últimas:" if len(filas) > 30 else ""))
     for fecha, alerta in filas[:30]:
         print(f"  {fecha}  {alerta}")
@@ -386,7 +409,17 @@ def explicar(error):
     """Traduce los fallos más comunes de la API de OpenAI."""
     motivos = {401: "la clave de la API no es válida", 403: "la clave no tiene permiso para este modelo",
                404: f"tu cuenta no tiene el modelo {MODELO}", 429: "sin saldo, o llegaste al límite de gasto o de uso"}
-    return motivos.get(getattr(error, "code", None), error)
+    codigo = getattr(error, "code", None)
+    if codigo == 429:   # puede faltar saldo o haber un límite: la respuesta dice cuál de los dos
+        try:
+            detalle = str(json.load(error)["error"]["code"])
+        except Exception:   # sin ese detalle queda el motivo general, y la revisión sigue
+            detalle = ""
+        if detalle in ("credit_balance_exhausted", "insufficient_quota"):
+            return "se acabaron los créditos de la API"
+        if detalle.endswith("_spend_limit_exceeded"):
+            return "llegaste al límite de gasto que pusiste en OpenAI"
+    return motivos.get(codigo, error)
 
 
 def avisar_por_whatsapp(estado, equipos, dominios, alertas):
@@ -398,7 +431,9 @@ def avisar_por_whatsapp(estado, equipos, dominios, alertas):
     resumen, problema = previo["resumen"], ""
     grupos = repartir(pendientes) or ([[]] if toca_resumen(resumen, ahora) else [])
     for grupo in grupos[:MAX_MENSAJES]:
-        problema = enviar_whatsapp(equipos, dominios, grupo)
+        # El mensaje que vale como resumen del día dice también cuántos dominios esperan a la IA.
+        espera = len(estado.get("pendientes", [])) if toca_resumen(resumen, ahora) else 0
+        problema = enviar_whatsapp(equipos, dominios, grupo, espera)
         if problema:
             print(f"No salió el aviso por WhatsApp: {problema}.")
             break
@@ -466,7 +501,7 @@ def revisar(usar_ia, repasar=False):
         except (OSError, ValueError, KeyError) as error:
             fallos.append(f"Luna no respondió ({explicar(error)}); lo intento en la próxima revisión")
     try:
-        anotar_historial(len(conectados), len(nuevos), alertas, "; ".join(fallos))
+        anotar_historial(len(conectados), len(nuevos), alertas, "; ".join(fallos), estado["pendientes"])
     except (OSError, sqlite3.Error) as error:
         fallos.append(f"no pude guardar el historial ({error})")
     # Al ejecutarse solo, un fallo avisa la primera vez, para que no pase inadvertido.
@@ -483,7 +518,7 @@ def revisar(usar_ia, repasar=False):
     if fallo:
         print(f"REVISIÓN INCOMPLETA: {fallo}.")
     if estado["pendientes"]:
-        print(f"PENDIENTE: {len(estado['pendientes'])} dominios sin revisar por la IA.")
+        print(f"PENDIENTE: {len(estado['pendientes'])} dominios sin evaluar por la IA.")
     if not fallo and not estado["pendientes"] and not alertas:
         print("Revisión completa, sin alertas.")
 

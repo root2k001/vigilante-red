@@ -67,6 +67,16 @@ Para no depender de comandos, hice un servidor MCP que deja a un asistente de IA
 
 Los pasos están en [mcp.md](mcp.md).
 
+## 9. Prever que la IA se quede sin créditos
+
+Sin créditos, el vigilante ya seguía buscando equipos y guardando cada revisión. Pero los dominios en espera quedaban en un archivo que el asistente no puede leer, y el resumen diario decía «sin alertas nuevas». Cambié tres cosas:
+
+- **Historial.** Cada dominio que la IA no evaluó queda en SQLite como «sin evaluar», con la fecha en que entró en espera.
+- **Resumen diario.** Dice cuántos siguen así, para que un silencio no parezca una buena noticia.
+- **Asistente.** Puede pedir esa lista por MCP y evaluarla mientras tanto.
+
+Al recargar, la IA revisa sola lo atrasado, hasta 150 dominios por hora. Está probado con servidores simulados: tres días sin créditos y después una recarga. Falta verlo con una falta de créditos real.
+
 ## Próximos pasos
 
 - Identificar los equipos que faltan.

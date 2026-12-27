@@ -60,7 +60,7 @@ python vigilante.py --programar       la repite cada hora con la sesión abierta
 
 La primera lectura guarda los dominios como conocidos sin revisarlos. Con `--repasar`, la IA los revisa también.
 
-Los avisos por WhatsApp son opcionales y vienen apagados. Usan la API oficial de Meta: escriben cuando hay alertas y mandan un resumen al día. Cada alerta trae su detalle: la IP local del equipo nuevo, o el dominio sospechoso y el motivo. Ese texto pasa por Meta, pero nunca lleva una MAC. Ya envié un mensaje de prueba con el script y llegó a mi WhatsApp. Cómo configurarlos está en [docs/whatsapp.md](docs/whatsapp.md).
+Los avisos por WhatsApp son opcionales y vienen apagados. Usan la API oficial de Meta: escriben cuando hay alertas y mandan un resumen al día, que también dice cuántos dominios siguen sin evaluar. Cada alerta trae su detalle: la IP local del equipo nuevo, o el dominio sospechoso y el motivo. Ese texto pasa por Meta, pero nunca lleva una MAC. Ya envié un mensaje de prueba con el script y llegó a mi WhatsApp. Cómo configurarlos está en [docs/whatsapp.md](docs/whatsapp.md).
 
 El historial se guarda en `historial.db`, una base de datos SQLite en tu PC. Para ver las alertas pasadas o buscar entre ellas:
 
@@ -70,6 +70,14 @@ python vigilante.py --historial banco
 ```
 
 También puedes preguntarle a Claude u otro asistente compatible con MCP. `vigilante_mcp.py` le deja leer el historial, sin poder cambiarlo. Cómo conectarlo está en [docs/mcp.md](docs/mcp.md).
+
+### Si la IA se queda sin créditos
+
+El vigilante sigue buscando equipos nuevos, guardando cada revisión y avisando. Lo que se detiene es la evaluación de los dominios nuevos, que quedan en `historial.db` como «sin evaluar».
+
+- **Cómo te enteras:** avisa cuando empieza y, en el resumen diario de WhatsApp, dice cuántos siguen en espera. También lo muestra `--historial`.
+- **Mientras tanto:** un asistente conectado por MCP puede leer esa lista y evaluarla. AdGuard Home sigue bloqueando lo que esté en sus filtros.
+- **Para recuperarlo:** agrega créditos en la [página de facturación de OpenAI](https://platform.openai.com/settings/organization/billing), o sube el límite de gasto si el aviso habla de un límite. La IA revisa sola lo atrasado, hasta 150 dominios por hora.
 
 Las pruebas automáticas usan datos inventados y no tocan la red:
 

@@ -3,9 +3,12 @@ import contextlib
 import io
 import ipaddress
 import os
+import re
+import sqlite3
 import tempfile
 import unittest
 import urllib.error
+from contextlib import closing
 from pathlib import Path
 from unittest import mock
 
@@ -81,12 +84,61 @@ class Vigilante(unittest.TestCase):
         self.assertIn("REVISIÓN INCOMPLETA: AdGuard Home no aceptó", salida)
         self.assertNotIn("sin alertas", salida)
 
-    def whatsapp(self, estado, alertas, fallos=()):
-        """Avisa con envíos simulados y devuelve las alertas de cada mensaje."""
+    def en_espera(self):
+        with closing(sqlite3.connect(v.HISTORIAL)) as base:
+            return dict(base.execute("SELECT dominio, fecha FROM sin_evaluar ORDER BY rowid"))
+
+    def test_sin_creditos_guarda_los_dominios_y_sigue_vigilando(self):
+        self.revisar(dominios=["a.com"])
+        sin_saldo = urllib.error.HTTPError(
+            "", 429, "", None, io.BytesIO(b'{"error": {"code": "credit_balance_exhausted"}}'))
+        salida = self.revisar(ROUTER | CELULAR, ["b.com", "c.com"], luna=sin_saldo)
+        self.assertIn("REVISIÓN INCOMPLETA: Luna no respondió (se acabaron los créditos de la API)", salida)
+        self.assertIn("ALERTA: Equipo nuevo 2", salida)
+        self.assertEqual(list(self.en_espera()), ["b.com", "c.com"])
+        self.assertIn("Dominios sin evaluar por la IA: 2", self.historial())
+
+    def test_al_volver_la_ia_vacia_la_espera_por_partes(self):
+        self.revisar(dominios=["a.com"])
+        self.revisar(dominios=[f"{n}.com" for n in range(v.MAX_DOMINIOS + 20)], luna=OSError("sin saldo"))
+        with closing(sqlite3.connect(v.HISTORIAL)) as base, base:
+            base.execute("UPDATE sin_evaluar SET fecha = '2026-01-02 10:00'")
+        self.revisar()
+        self.assertEqual(self.en_espera(), {f"{n}.com": "2026-01-02 10:00" for n in range(150, 170)})
+        self.revisar()
+        self.assertEqual(self.en_espera(), {})
+        self.assertNotIn("sin evaluar", self.historial())
+
+    def test_un_limite_de_gasto_no_se_confunde_con_falta_de_creditos(self):
+        def motivo(cuerpo):
+            return v.explicar(urllib.error.HTTPError("", 429, "", None, io.BytesIO(cuerpo)))
+        self.assertIn("límite de gasto que pusiste", motivo(b'{"error": {"code": "api_key_spend_limit_exceeded"}}'))
+        self.assertIn("sin saldo, o llegaste al límite", motivo(b"<html>"))
+
+    def whatsapp(self, estado, alertas, fallos=(), dato=2):
+        """Avisa con envíos simulados y devuelve las alertas de cada mensaje, u otro de sus datos."""
         with mock.patch.object(v, "enviar_whatsapp", side_effect=[*fallos, *[""] * 9]) as enviar, \
              contextlib.redirect_stdout(io.StringIO()):
             v.avisar_por_whatsapp(estado, 3, 1, alertas)
-        return [llamada.args[2] for llamada in enviar.call_args_list]
+        return [llamada.args[dato] for llamada in enviar.call_args_list]
+
+    def test_el_resumen_diario_cuenta_los_dominios_sin_evaluar(self):
+        ayer = {"dominios": 0, "resumen": "2026-01-02T20:17", "fallo": ""}
+        estado = {"pendientes": ["b.com"] * 120, "whatsapp": ayer}
+        self.assertEqual(self.whatsapp(estado, [], fallos=["sin red"], dato=3), [120])
+        self.assertEqual(self.whatsapp(estado, [], dato=3), [120])
+        self.assertEqual(self.whatsapp(estado, ["Equipo nuevo 2"], dato=3), [0])   # el resumen de hoy ya salió
+        self.assertEqual(v.resultado([], 120), "sin alertas nuevas, pero 120 dominios siguen sin evaluar por la IA")
+        self.assertEqual(v.resultado(["Equipo nuevo 2."], 1), "Equipo nuevo 2 | 1 dominio sigue sin evaluar por la IA")
+        self.assertEqual(v.resultado([], 0), "sin alertas nuevas")
+
+    def test_el_mensaje_mas_largo_cabe_en_la_plantilla_de_meta(self):
+        guia = (Path(v.__file__).parent / "docs" / "whatsapp.md").read_text(encoding="utf-8")
+        cuerpo = re.search(r"^Aviso del servicio.+$", guia, re.M).group()
+        for numero, valor in enumerate(("27/12 20:17", 254, 99999, v.resultado(["x" * v.MAX_DETALLE], 99999)), 1):
+            cuerpo = cuerpo.replace(f"{{{{{numero}}}}}", str(valor))
+        self.assertNotIn("{", cuerpo)
+        self.assertLessEqual(len(cuerpo), 1024)
 
     def test_whatsapp_reintenta_y_no_repite(self):
         estado = {}
