@@ -1,27 +1,56 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 560" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="16" fill="#111">
-<title>Esquema del vigilante de red</title>
-<desc>Los equipos de la casa y la PC salen a internet por el router. En la PC, vigilante.py busca equipos con ping y ARP y lee el registro de AdGuard Home. Manda los dominios nuevos a la API de OpenAI, guarda un historial local y avisa en Windows, en alertas.txt y, si se activa, por WhatsApp.</desc>
-<defs><marker id="f" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z"/></marker></defs>
-<rect width="1000" height="560" fill="#fff"/>
-<g fill="#e4e4e0">
-<rect x="30" y="40" width="210" height="80"/><rect x="30" y="240" width="210" height="80"/><rect x="30" y="440" width="210" height="80"/>
-<rect x="780" y="150" width="190" height="80"/><rect x="780" y="380" width="190" height="105"/></g>
-<rect x="340" y="40" width="330" height="480" fill="#ffe600"/>
-<g fill="#fff"><rect x="370" y="100" width="270" height="80"/><rect x="370" y="270" width="270" height="80"/><rect x="370" y="410" width="270" height="80"/></g>
-<g text-anchor="middle">
-<g font-size="19" font-weight="600"><text x="135" y="87">Internet</text><text x="135" y="275">Router</text><text x="135" y="475">Equipos de la casa</text>
-<text x="505" y="76">PC con Windows</text><text x="505" y="135">AdGuard Home</text><text x="505" y="305">vigilante.py</text><text x="505" y="445">Ping y tabla ARP</text>
-<text x="875" y="185">API de OpenAI</text><text x="875" y="415">Aviso</text></g>
-<text x="135" y="299">del proveedor</text><text x="135" y="499">cable y wifi</text>
-<text x="505" y="160">DNS de la PC, con registro</text><text x="505" y="330">compara y guarda el historial</text><text x="505" y="470">qué equipos responden</text>
-<text x="875" y="210">señala lo riesgoso</text><text x="875" y="441">Windows y alertas.txt</text><text x="875" y="465">WhatsApp, opcional</text></g>
-<g fill="none" stroke="#111" stroke-width="2">
-<path d="M135 122V238" marker-start="url(#f)" marker-end="url(#f)"/><path d="M135 322V438" marker-start="url(#f)" marker-end="url(#f)"/>
-<path d="M242 280H338" marker-start="url(#f)" marker-end="url(#f)"/>
-<path d="M505 180V268" marker-end="url(#f)"/><path d="M505 410V352" marker-end="url(#f)"/>
-<path d="M640 288H725V175H778" marker-end="url(#f)"/><path d="M780 210H750V312H642" marker-end="url(#f)"/>
-<path d="M640 338H725V430H778" marker-end="url(#f)"/></g>
-<text x="290" y="268" text-anchor="middle">cable</text>
-<text x="517" y="230">dominios visitados</text><text x="517" y="386">equipos</text>
-<text x="875" y="135" text-anchor="middle">solo dominios nuevos</text><text x="762" y="280">respuesta</text><text x="740" y="365">si hay algo nuevo o raro</text>
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1360 770" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="16" fill="#111"><title>Vigilante de red: esquema con historial y MCP</title><desc>Los equipos de la casa y la PC salen a internet por el router. En la PC, vigilante.py busca equipos y lee los dominios de AdGuard Home, consulta los nuevos con la API de OpenAI, avisa en Windows y por WhatsApp, y guarda cada revisión en un historial SQLite. Un servidor MCP de solo lectura deja que un asistente de IA consulte ese historial.</desc><defs><marker id="f" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" markerUnits="strokeWidth" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z"/></marker></defs><rect width="1360" height="770" fill="#fff"/><rect x="30" y="40" width="210" height="80" fill="#e4e4e0"/>
+<text x="135.0" y="87.5" text-anchor="middle" font-size="19" font-weight="600">Internet</text>
+<rect x="30" y="250" width="210" height="80" fill="#e4e4e0"/>
+<text x="135.0" y="285.0" text-anchor="middle" font-size="19" font-weight="600">Router</text>
+<text x="135.0" y="310.0" text-anchor="middle">del proveedor</text>
+<rect x="30" y="460" width="210" height="80" fill="#e4e4e0"/>
+<text x="135.0" y="495.0" text-anchor="middle" font-size="19" font-weight="600">Equipos de la casa</text>
+<text x="135.0" y="520.0" text-anchor="middle">cable y wifi</text>
+<rect x="340" y="40" width="560" height="690" fill="#ffe600"/>
+<text x="620" y="76" text-anchor="middle" font-size="19" font-weight="600">PC con Windows</text>
+<rect x="365" y="100" width="245" height="80" fill="#fff"/>
+<text x="487.5" y="135.0" text-anchor="middle" font-size="19" font-weight="600">AdGuard Home</text>
+<text x="487.5" y="160.0" text-anchor="middle">DNS de la PC, con registro</text>
+<rect x="630" y="100" width="245" height="80" fill="#fff"/>
+<text x="752.5" y="135.0" text-anchor="middle" font-size="19" font-weight="600">Ping y tabla ARP</text>
+<text x="752.5" y="160.0" text-anchor="middle">qué equipos responden</text>
+<rect x="365" y="265" width="510" height="80" fill="#fff"/>
+<text x="620.0" y="300.0" text-anchor="middle" font-size="19" font-weight="600">vigilante.py</text>
+<text x="620.0" y="325.0" text-anchor="middle">compara con lo conocido, cada hora</text>
+<rect x="365" y="430" width="510" height="80" fill="#fff"/>
+<text x="620.0" y="465.0" text-anchor="middle" font-size="19" font-weight="600">Historial (SQLite)</text>
+<text x="620.0" y="490.0" text-anchor="middle">revisiones y alertas, solo en la PC</text>
+<rect x="365" y="610" width="510" height="80" fill="#fff"/>
+<text x="620.0" y="645.0" text-anchor="middle" font-size="19" font-weight="600">Servidor MCP</text>
+<text x="620.0" y="670.0" text-anchor="middle">solo lectura: la IA consulta, no cambia nada</text>
+<rect x="1050" y="150" width="270" height="80" fill="#e4e4e0"/>
+<text x="1185.0" y="185.0" text-anchor="middle" font-size="19" font-weight="600">API de OpenAI</text>
+<text x="1185.0" y="210.0" text-anchor="middle">señala lo riesgoso</text>
+<rect x="1050" y="330" width="270" height="110" fill="#e4e4e0"/>
+<text x="1185.0" y="367.5" text-anchor="middle" font-size="19" font-weight="600">Aviso</text>
+<text x="1185.0" y="392.5" text-anchor="middle">WhatsApp, opcional</text>
+<text x="1185.0" y="417.5" text-anchor="middle">Windows y alertas.txt</text>
+<rect x="1050" y="597" width="270" height="106" fill="#e4e4e0"/>
+<text x="1185.0" y="632.5" text-anchor="middle" font-size="19" font-weight="600">Asistente de IA</text>
+<text x="1185.0" y="657.5" text-anchor="middle">opcional: Claude y otros</text>
+<text x="1185.0" y="682.5" text-anchor="middle">compatibles con MCP</text>
+<path d="M135 122V248" fill="none" stroke="#111" stroke-width="2" marker-end="url(#f)" marker-start="url(#f)"/>
+<path d="M135 332V458" fill="none" stroke="#111" stroke-width="2" marker-end="url(#f)" marker-start="url(#f)"/>
+<path d="M242 290H338" fill="none" stroke="#111" stroke-width="2" marker-end="url(#f)" marker-start="url(#f)"/>
+<text x="290" y="278" text-anchor="middle">cable</text>
+<path d="M487 180V263" fill="none" stroke="#111" stroke-width="2" marker-end="url(#f)"/>
+<text x="499" y="226" text-anchor="start">dominios visitados</text>
+<path d="M752 180V263" fill="none" stroke="#111" stroke-width="2" marker-end="url(#f)"/>
+<text x="764" y="226" text-anchor="start">equipos</text>
+<path d="M620 345V428" fill="none" stroke="#111" stroke-width="2" marker-end="url(#f)"/>
+<text x="632" y="392" text-anchor="start">guarda cada revisión</text>
+<path d="M620 608V512" fill="none" stroke="#111" stroke-width="2" marker-end="url(#f)"/>
+<text x="632" y="565" text-anchor="start">lee</text>
+<path d="M875 285H970V175H1048" fill="none" stroke="#111" stroke-width="2" marker-end="url(#f)"/>
+<text x="1185" y="135" text-anchor="middle">solo dominios nuevos</text>
+<path d="M1050 210H1000V307H877" fill="none" stroke="#111" stroke-width="2" marker-end="url(#f)"/>
+<text x="1012" y="280" text-anchor="start">respuesta</text>
+<path d="M875 330H970V385H1048" fill="none" stroke="#111" stroke-width="2" marker-end="url(#f)"/>
+<text x="984" y="470" text-anchor="start">equipo o dominio, riesgo y motivo</text>
+<path d="M877 650H1048" fill="none" stroke="#111" stroke-width="2" marker-end="url(#f)" marker-start="url(#f)"/>
+<text x="963" y="638" text-anchor="middle">pregunta</text></svg>

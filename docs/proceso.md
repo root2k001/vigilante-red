@@ -57,6 +57,16 @@ La plantilla y los pasos están en [whatsapp.md](whatsapp.md).
 
 `alertas.txt` sirve para leer lo último, pero no para buscar. Cada revisión y sus alertas quedan ahora en `historial.db`, con SQLite, que ya viene con Python y es un solo archivo. La primera vez, el script trae también las alertas anteriores.
 
+## 8. Preguntarle al historial
+
+Para no depender de comandos, hice un servidor MCP que deja a un asistente de IA consultar el historial.
+
+- **Un solo servidor.** MCP es un estándar abierto, así que el mismo programa sirve para varios asistentes.
+- **Solo lectura.** SQLite abre el archivo sin permiso de escritura. Una prueba intenta borrar las alertas y comprueba que la base lo rechaza.
+- **Textos ajenos.** Un dominio lo elige quien lo registra, y podría contener una instrucción para la IA. El servidor avisa al asistente de que esos textos son datos.
+
+Los pasos están en [mcp.md](mcp.md).
+
 ## Próximos pasos
 
 - Identificar los equipos que faltan.
@@ -65,5 +75,4 @@ La plantilla y los pasos están en [whatsapp.md](whatsapp.md).
 Mejoras en estudio, en este orden:
 
 1. **Detectar mejor.** Sumar las listas de amenazas de AdGuard Home, medir cuánto acierta la IA y avisar si quedan consultas sin leer.
-2. **Consultar el historial desde un asistente de IA** con un servidor MCP propio, solo de lectura.
-3. **Cubrir toda la casa** con un equipo siempre encendido.
+2. **Cubrir toda la casa** con un equipo siempre encendido.

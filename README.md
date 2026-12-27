@@ -2,7 +2,7 @@
 
 Un monitor para la red de casa. Avisa cuando se conecta un equipo nuevo y le pide a un modelo de IA que revise los dominios que la PC visita por primera vez.
 
-Es un solo archivo de Python, sin dependencias externas. Se ejecuta en Windows.
+El vigilante es un solo archivo de Python, sin dependencias externas, y se ejecuta en Windows. Un segundo archivo, opcional, deja consultar el historial desde un asistente de IA.
 
 ## El problema
 
@@ -10,7 +10,7 @@ Quería saber qué equipos se conectan a mi red, a qué dominios va mi PC y ente
 
 ## Cómo funciona
 
-![Esquema: la PC busca equipos en la red, lee los dominios de AdGuard Home, consulta los nuevos con la IA y avisa en Windows y por WhatsApp](docs/esquema.svg)
+![Esquema: la PC busca equipos en la red, lee los dominios de AdGuard Home, consulta los nuevos con la IA y avisa en Windows y por WhatsApp, y guarda un historial que un asistente puede leer por MCP](docs/esquema.svg)
 
 1. Hace ping a toda la red y lee la tabla ARP para saber qué equipos responden. Los compara con los que ya conoce.
 2. Lee el registro de AdGuard Home y separa los dominios que nunca había visto.
@@ -68,6 +68,8 @@ El historial se guarda en `historial.db`, una base de datos SQLite en tu PC. Par
 python vigilante.py --historial
 python vigilante.py --historial banco
 ```
+
+También puedes preguntarle a Claude u otro asistente compatible con MCP. `vigilante_mcp.py` le deja leer el historial, sin poder cambiarlo. Cómo conectarlo está en [docs/mcp.md](docs/mcp.md).
 
 Las pruebas automáticas usan datos inventados y no tocan la red:
 
