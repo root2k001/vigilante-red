@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 560" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="16" fill="#111">
 <title>Esquema del vigilante de red</title>
-<desc>Los equipos de la casa y la PC salen a internet por el router. En la PC, vigilante.py busca equipos con ping y ARP y lee el registro de AdGuard Home. Manda los dominios nuevos a la API de OpenAI y avisa en Windows, en alertas.txt y, si se activa, por WhatsApp.</desc>
+<desc>Los equipos de la casa y la PC salen a internet por el router. En la PC, vigilante.py busca equipos con ping y ARP y lee el registro de AdGuard Home. Manda los dominios nuevos a la API de OpenAI, guarda un historial local y avisa en Windows, en alertas.txt y, si se activa, por WhatsApp.</desc>
 <defs><marker id="f" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z"/></marker></defs>
 <rect width="1000" height="560" fill="#fff"/>
 <g fill="#e4e4e0">
@@ -13,7 +13,7 @@
 <text x="505" y="76">PC con Windows</text><text x="505" y="135">AdGuard Home</text><text x="505" y="305">vigilante.py</text><text x="505" y="445">Ping y tabla ARP</text>
 <text x="875" y="185">API de OpenAI</text><text x="875" y="415">Aviso</text></g>
 <text x="135" y="299">del proveedor</text><text x="135" y="499">cable y wifi</text>
-<text x="505" y="160">DNS de la PC, con registro</text><text x="505" y="330">compara con lo que ya conoce</text><text x="505" y="470">qué equipos responden</text>
+<text x="505" y="160">DNS de la PC, con registro</text><text x="505" y="330">compara y guarda el historial</text><text x="505" y="470">qué equipos responden</text>
 <text x="875" y="210">señala lo riesgoso</text><text x="875" y="441">Windows y alertas.txt</text><text x="875" y="465">WhatsApp, opcional</text></g>
 <g fill="none" stroke="#111" stroke-width="2">
 <path d="M135 122V238" marker-start="url(#f)" marker-end="url(#f)"/><path d="M135 322V438" marker-start="url(#f)" marker-end="url(#f)"/>

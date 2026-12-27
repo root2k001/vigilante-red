@@ -3,6 +3,7 @@ estado.json
 estado.tmp
 secretos.dat
 alertas.txt
+historial.db*
 ultima-revision.txt
 tarea.xml
 __pycache__/

@@ -15,7 +15,7 @@ Quería saber qué equipos se conectan a mi red, a qué dominios va mi PC y ente
 1. Hace ping a toda la red y lee la tabla ARP para saber qué equipos responden. Los compara con los que ya conoce.
 2. Lee el registro de AdGuard Home y separa los dominios que nunca había visto.
 3. Manda esos nombres a la IA, que devuelve los que parecen riesgosos y por qué.
-4. Si hay un equipo nuevo o un dominio sospechoso, muestra un aviso y lo anota.
+4. Si hay un equipo nuevo o un dominio sospechoso, avisa en Windows y, si lo activas, por WhatsApp. Cada revisión queda en un historial local.
 
 ## Decisiones de diseño
 
@@ -60,7 +60,14 @@ python vigilante.py --programar       la repite cada hora con la sesión abierta
 
 La primera lectura guarda los dominios como conocidos sin revisarlos. Con `--repasar`, la IA los revisa también.
 
-Los avisos por WhatsApp son opcionales y vienen apagados. Usan la API oficial de Meta: escriben cuando hay alertas y mandan un resumen al día. Llevan la fecha, cuántos equipos y dominios nuevos hubo y el tipo de alerta, nunca nombres, IP, MAC ni dominios. Ya envié un mensaje de prueba con el script y llegó a mi WhatsApp. Cómo configurarlos está en [docs/whatsapp.md](docs/whatsapp.md).
+Los avisos por WhatsApp son opcionales y vienen apagados. Usan la API oficial de Meta: escriben cuando hay alertas y mandan un resumen al día. Cada alerta trae su detalle: la IP local del equipo nuevo, o el dominio sospechoso y el motivo. Ese texto pasa por Meta, pero nunca lleva una MAC. Ya envié un mensaje de prueba con el script y llegó a mi WhatsApp. Cómo configurarlos está en [docs/whatsapp.md](docs/whatsapp.md).
+
+El historial se guarda en `historial.db`, una base de datos SQLite en tu PC. Para ver las alertas pasadas o buscar entre ellas:
+
+```
+python vigilante.py --historial
+python vigilante.py --historial banco
+```
 
 Las pruebas automáticas usan datos inventados y no tocan la red:
 
@@ -86,7 +93,7 @@ python -m unittest
 
 ## Privacidad de este repositorio
 
-`estado.json` guarda las MAC y los dominios visitados. El archivo `.gitignore` evita subirlo, igual que las credenciales y las alertas.
+`estado.json` guarda las MAC y los dominios visitados. El archivo `.gitignore` evita subirlo, igual que las credenciales, las alertas y el historial.
 
 Hecho con ayuda de Claude. Definí el objetivo, instalé y configuré todo en mi red y lo probé.
 

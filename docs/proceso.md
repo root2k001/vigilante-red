@@ -49,7 +49,13 @@ Usé la API oficial de Meta con su número de prueba, y el mensaje de muestra ll
 - **Corrección.** La reescribí para dejar claro que es el aviso de un servicio que yo activé. Meta la aprobó.
 - **Error 10, de permisos.** La primera prueba falló aunque el token tenía el permiso de envío. El número tiene dos cuentas, la de WhatsApp y la de mensajería, y el usuario del sistema solo tenía acceso a la primera. Al darle acceso a la segunda, el mensaje salió con el mismo token.
 
+- **Mensajes útiles.** Al principio solo llegaban cantidades, y había que ir a la PC para ver qué había pasado. Ahora cada alerta trae el equipo o el dominio y el motivo, con la misma plantilla. A cambio, ese texto pasa por Meta.
+
 La plantilla y los pasos están en [whatsapp.md](whatsapp.md).
+
+## 7. Guardar un historial
+
+`alertas.txt` sirve para leer lo último, pero no para buscar. Cada revisión y sus alertas quedan ahora en `historial.db`, con SQLite, que ya viene con Python y es un solo archivo. La primera vez, el script trae también las alertas anteriores.
 
 ## Próximos pasos
 
@@ -59,6 +65,5 @@ La plantilla y los pasos están en [whatsapp.md](whatsapp.md).
 Mejoras en estudio, en este orden:
 
 1. **Detectar mejor.** Sumar las listas de amenazas de AdGuard Home, medir cuánto acierta la IA y avisar si quedan consultas sin leer.
-2. **Guardar historial** de equipos, dominios y alertas en SQLite.
-3. **Consultarlo desde un asistente de IA** con un servidor MCP propio, solo de lectura.
-4. **Cubrir toda la casa** con un equipo siempre encendido.
+2. **Consultar el historial desde un asistente de IA** con un servidor MCP propio, solo de lectura.
+3. **Cubrir toda la casa** con un equipo siempre encendido.

@@ -31,6 +31,7 @@ class Vigilante(unittest.TestCase):
         secretos = {"ADGUARD_USER": "u", "ADGUARD_PASS": "p", "OPENAI_API_KEY": "k"}
         for parche in (mock.patch.object(v, "ESTADO", Path(carpeta.name) / "estado.json"),
                        mock.patch.object(v, "ALERTAS", self.alertas),
+                       mock.patch.object(v, "HISTORIAL", Path(carpeta.name) / "historial.db"),
                        mock.patch.object(v.subprocess, "run"),
                        mock.patch.dict(os.environ, secretos)):
             parche.start()
@@ -80,15 +81,52 @@ class Vigilante(unittest.TestCase):
         self.assertIn("REVISIÓN INCOMPLETA: AdGuard Home no aceptó", salida)
         self.assertNotIn("sin alertas", salida)
 
+    def whatsapp(self, estado, alertas, fallos=()):
+        """Avisa con envíos simulados y devuelve las alertas de cada mensaje."""
+        with mock.patch.object(v, "enviar_whatsapp", side_effect=[*fallos, *[""] * 9]) as enviar, \
+             contextlib.redirect_stdout(io.StringIO()):
+            v.avisar_por_whatsapp(estado, 3, 1, alertas)
+        return [llamada.args[2] for llamada in enviar.call_args_list]
+
     def test_whatsapp_reintenta_y_no_repite(self):
         estado = {}
-        with mock.patch.object(v, "enviar_whatsapp", side_effect=["sin red", ""]) as enviar:
-            v.avisar_por_whatsapp(estado, 3, 1, {"equipo": 1})
-            v.avisar_por_whatsapp(estado, 3, 2, {})
-            v.avisar_por_whatsapp(estado, 3, 0, {})
-        self.assertEqual(enviar.call_count, 2)
-        self.assertEqual(enviar.call_args.args[:2], (3, 3))
-        self.assertEqual(v.resultado(enviar.call_args.args[2]), "1 equipo nuevo")
+        self.whatsapp(estado, ["Equipo nuevo 2"], fallos=["sin red"])
+        self.assertEqual(self.whatsapp(estado, ["Equipo nuevo 3"]), [["Equipo nuevo 2", "Equipo nuevo 3"]])
+        self.assertEqual(self.whatsapp(estado, []), [])
+
+    def test_whatsapp_reparte_muchas_alertas_sin_perder_ninguna(self):
+        estado, alertas = {}, [f"{n} " + "x" * 300 for n in range(14)]
+        mensajes = self.whatsapp(estado, alertas) + self.whatsapp(estado, [])
+        self.assertEqual([alerta for mensaje in mensajes for alerta in mensaje], alertas)
+        self.assertTrue(all(len(" | ".join(mensaje)) <= v.MAX_DETALLE for mensaje in mensajes))
+
+    def test_whatsapp_no_deja_enlaces_ni_saltos_de_linea(self):
+        texto = v.para_whatsapp("Dominio: a.banc0.xyz.\nImita a banco.com. En 192.168.18.9")
+        self.assertEqual(texto, "Dominio: a[.]banc0[.]xyz. Imita a banco[.]com. En 192.168.18.9")
+
+
+    def historial(self, texto=""):
+        pantalla = io.StringIO()
+        with contextlib.redirect_stdout(pantalla):
+            v.ver_historial(texto)
+        return pantalla.getvalue()
+
+    def test_historial_guarda_busca_y_trae_lo_anterior(self):
+        self.assertIn("no hay historial", self.historial())
+        self.alertas.write_text("2026-01-02 10:00  Dominio con riesgo alto: viejo.xyz. Raro.\n"
+                                "2026-01-02 11:00  Revisión incompleta: sin red.\n", encoding="utf-8")
+        self.revisar()
+        self.revisar(ROUTER | CELULAR)
+        self.assertIn("2, incompletas: 0", self.historial())
+        self.assertIn("Alertas: 2.", self.historial())
+        self.assertIn("Alertas con «VIEJO.xyz»: 1.", self.historial("VIEJO.xyz"))
+
+    def test_un_historial_danado_no_calla_las_alertas(self):
+        self.revisar()
+        v.HISTORIAL.write_bytes(b"esto no es una base de datos" * 50)
+        salida = self.revisar(ROUTER | CELULAR)
+        self.assertIn("ALERTA: Equipo nuevo 2", salida)
+        self.assertIn("REVISIÓN INCOMPLETA: no pude guardar el historial", salida)
 
 
 if __name__ == "__main__":

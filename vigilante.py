@@ -7,11 +7,12 @@ Uso:
   python vigilante.py --repasar      Pide a Luna que revise también los dominios ya conocidos
   python vigilante.py --entrar       Pide las credenciales de AdGuard Home solo para esta vez
   python vigilante.py --nombrar 3 "Laptop"    Pone nombre al equipo 3
+  python vigilante.py --historial    Muestra las últimas alertas; con un texto detrás, solo las que lo tengan
   python vigilante.py --programar    Lo ejecuta cada hora mientras tengas la sesión abierta
   python vigilante.py --desprogramar Quita esa tarea
 
 Avisos por WhatsApp, con la API oficial de Meta. Están apagados hasta que los configures.
-Escribe cuando hay alertas y manda un resumen al día, desde las 20:00:
+Escribe cuando hay alertas, con el detalle de cada una, y manda un resumen al día, desde las 20:00:
   python vigilante.py --configurar-whatsapp   Guarda cifrados el token, el identificador y tu número
   python vigilante.py --probar-whatsapp       Envía un aviso de prueba
   python vigilante.py --quitar-whatsapp       Borra esos datos y los apaga
@@ -28,12 +29,14 @@ import ipaddress
 import json
 import os
 import re
+import sqlite3
 import subprocess
 import sys
 import urllib.error
 import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from pathlib import Path
 from xml.sax.saxutils import escape
 
@@ -44,10 +47,13 @@ OPENAI = "https://api.openai.com/v1/responses"
 META = "https://graph.facebook.com/v26.0"
 PLANTILLA, IDIOMA = "aviso_vigilante_red", "es"   # la plantilla que Meta aprueba antes de poder enviar
 HORA_RESUMEN = 20   # hora del resumen diario por WhatsApp
+MAX_DETALLE = 700   # letras de detalle por mensaje: con el texto de la plantilla queda bajo las 1024 de Meta
+MAX_MENSAJES = 5    # mensajes por revisión; lo que no quepa sale en la siguiente
 WHATSAPP = ("WHATSAPP_TOKEN", "WHATSAPP_ID", "WHATSAPP_NUMERO")
 CARPETA = Path(__file__).resolve().parent
 ESTADO = CARPETA / "estado.json"
 ALERTAS = CARPETA / "alertas.txt"
+HISTORIAL = CARPETA / "historial.db"
 SECRETOS = CARPETA / "secretos.dat"
 SALIDA = CARPETA / "ultima-revision.txt"   # lo que se vería en pantalla, al ejecutarse solo
 TAREA = "Vigilante de red"
@@ -274,13 +280,21 @@ def avisar(mensajes):
                    creationflags=SIN_VENTANA)
 
 
-def resultado(tipos):
-    """Resume las alertas por tipo: {"equipo": 1} pasa a ser "1 equipo nuevo"."""
-    nombres = {"equipo": ("equipo nuevo", "equipos nuevos"),
-               "dominio": ("dominio sospechoso", "dominios sospechosos"),
-               "incompleta": ("revisión incompleta", "revisiones incompletas")}
-    partes = [f"{tipos[t]} {nombres[t][tipos[t] > 1]}" for t in nombres if tipos.get(t)]
-    return ", ".join(partes) or "sin alertas"
+def para_whatsapp(alerta):
+    """Una sola línea, como exige Meta. Escribe malo[.]com para que un dominio peligroso no se pueda tocar."""
+    alerta = re.sub(r"(?<=\w)\.(?=[^\W\d])", "[.]", " ".join(alerta.split()))
+    return alerta if len(alerta) <= 340 else alerta[:339] + "…"
+
+
+def repartir(alertas):
+    """Agrupa las alertas en mensajes que no pasen de MAX_DETALLE. Devuelve listas de alertas."""
+    grupos = []
+    for alerta in alertas:
+        if grupos and len(" | ".join([*grupos[-1], alerta])) <= MAX_DETALLE:
+            grupos[-1].append(alerta)
+        else:
+            grupos.append([alerta])
+    return grupos
 
 
 def toca_resumen(ultimo, ahora):
@@ -291,9 +305,10 @@ def toca_resumen(ultimo, ahora):
     return dt.datetime.fromisoformat(ultimo) < corte
 
 
-def enviar_whatsapp(equipos, dominios, tipos):
-    """Manda cantidades y tipos de alerta, nunca nombres, IP, MAC ni dominios. Devuelve el fallo, o ""."""
-    valores = (dt.datetime.now().strftime("%d/%m %H:%M"), equipos, dominios, resultado(tipos))
+def enviar_whatsapp(equipos, dominios, alertas):
+    """Manda las cantidades y el detalle de las alertas, nunca una MAC. Devuelve el fallo, o ""."""
+    valores = (dt.datetime.now().strftime("%d/%m %H:%M"), equipos, dominios,
+               " | ".join(alertas).rstrip(".") or "sin alertas nuevas")
     cuerpo = {
         "messaging_product": "whatsapp", "to": os.environ["WHATSAPP_NUMERO"], "type": "template",
         "template": {"name": PLANTILLA, "language": {"code": IDIOMA}, "components": [
@@ -322,6 +337,37 @@ def enviar_whatsapp(equipos, dominios, tipos):
         return f"no pude conectar con Meta ({error})"
 
 
+# --- Historial --------------------------------------------------------------
+
+def anotar_historial(equipos, dominios, alertas, fallo):
+    """Guarda la revisión y sus alertas. La primera vez trae las que ya estaban en alertas.txt."""
+    ahora = dt.datetime.now().strftime("%Y-%m-%d %H:%M")
+    with closing(sqlite3.connect(HISTORIAL)) as base, base:
+        base.execute("BEGIN")
+        if not base.execute("SELECT 1 FROM sqlite_master WHERE name = 'alertas'").fetchone():
+            base.execute("CREATE TABLE revisiones (fecha TEXT, equipos INTEGER, dominios_nuevos INTEGER, fallo TEXT)")
+            base.execute("CREATE TABLE alertas (fecha TEXT, texto TEXT)")
+            anteriores = ALERTAS.read_text(encoding="utf-8") if ALERTAS.exists() else ""
+            base.executemany("INSERT INTO alertas VALUES (?, ?)", re.findall(
+                r"^(\d{4}-\d\d-\d\d \d\d:\d\d)  ((?:Equipo nuevo|Dominio con riesgo) .+)$", anteriores, re.M))
+        base.execute("INSERT INTO revisiones VALUES (?, ?, ?, ?)", (ahora, equipos, dominios, fallo))
+        base.executemany("INSERT INTO alertas VALUES (?, ?)", [(ahora, alerta) for alerta in alertas])
+
+
+def ver_historial(texto):
+    if not HISTORIAL.exists():
+        return print("Todavía no hay historial: empieza con la próxima revisión.")
+    with closing(sqlite3.connect(HISTORIAL)) as base:
+        total, incompletas, desde = base.execute(
+            "SELECT COUNT(*), COALESCE(SUM(fallo <> ''), 0), MIN(fecha) FROM revisiones").fetchone()
+        filas = base.execute("SELECT fecha, texto FROM alertas WHERE instr(lower(texto), lower(?)) "
+                             "ORDER BY fecha DESC, rowid DESC", (texto,)).fetchall()
+    print(f"Revisiones desde {desde}: {total}, incompletas: {incompletas}.")
+    print(f"Alertas{f' con «{texto}»' if texto else ''}: {len(filas)}." + (" Las 30 últimas:" if len(filas) > 30 else ""))
+    for fecha, alerta in filas[:30]:
+        print(f"  {fecha}  {alerta}")
+
+
 # --- Programa ---------------------------------------------------------------
 
 def cargar():
@@ -343,26 +389,29 @@ def explicar(error):
     return motivos.get(getattr(error, "code", None), error)
 
 
-def avisar_por_whatsapp(estado, equipos, dominios, tipos):
-    """Escribe si hay alertas o toca el resumen diario. Lo que no salga se suma al siguiente mensaje."""
+def avisar_por_whatsapp(estado, equipos, dominios, alertas):
+    """Escribe si hay alertas o toca el resumen diario. Lo que no salga queda para la próxima revisión."""
     ahora = dt.datetime.now()
-    previo = estado.get("whatsapp") or {"dominios": 0, "tipos": {}, "resumen": ahora.isoformat(), "fallo": ""}
+    previo = estado.get("whatsapp") or {"dominios": 0, "resumen": ahora.isoformat(), "fallo": ""}
     dominios += previo["dominios"]
-    tipos = {t: previo["tipos"].get(t, 0) + tipos.get(t, 0) for t in ("equipo", "dominio", "incompleta")}
-    resumen = toca_resumen(previo["resumen"], ahora)
-    problema = enviar_whatsapp(equipos, dominios, tipos) if resumen or any(tipos.values()) else ""
-    enviado = not problema and (resumen or any(tipos.values()))
-    estado["whatsapp"] = {
-        "dominios": 0 if enviado else dominios, "tipos": {} if enviado else tipos,
-        "resumen": ahora.isoformat() if enviado and resumen else previo["resumen"], "fallo": problema}
-    if problema:
-        print(f"No salió el aviso por WhatsApp: {problema}.")
+    pendientes = previo.get("alertas", []) + [para_whatsapp(alerta) for alerta in alertas]
+    resumen, problema = previo["resumen"], ""
+    grupos = repartir(pendientes) or ([[]] if toca_resumen(resumen, ahora) else [])
+    for grupo in grupos[:MAX_MENSAJES]:
+        problema = enviar_whatsapp(equipos, dominios, grupo)
+        if problema:
+            print(f"No salió el aviso por WhatsApp: {problema}.")
+            break
+        pendientes, dominios = pendientes[len(grupo):], 0
+        if toca_resumen(resumen, ahora):
+            resumen = ahora.isoformat()
+    estado["whatsapp"] = {"dominios": dominios, "alertas": pendientes, "resumen": resumen, "fallo": problema}
     return problema if problema != previo["fallo"] else ""
 
 
 def revisar(usar_ia, repasar=False):
     estado, alertas, fallos = cargar(), [], []
-    nuevos, tipos = [], {}
+    vistos, nuevos = {}, []
     primera_vez = not estado["equipos"]
 
     conectados = buscar_equipos()
@@ -372,7 +421,6 @@ def revisar(usar_ia, repasar=False):
             estado["equipos"][mac] = {"numero": numero, "nombre": ""}
             if not primera_vez:
                 pista = ", MAC aleatoria, quizá un celular" if mac_aleatoria(mac) else ""
-                tipos["equipo"] = tipos.get("equipo", 0) + 1
                 alertas.append(f"Equipo nuevo {numero} en {ip}{pista}")
     print(f"Equipos que respondieron: {len(conectados)}")
     # En pantalla sale solo el inicio de la MAC (el fabricante); completa queda en estado.json.
@@ -411,20 +459,23 @@ def revisar(usar_ia, repasar=False):
         try:
             sospechosos = preguntar_a_luna(lote)
             print(f"Luna revisó {len(lote)} dominios y señaló {len(sospechosos)}.")
-            tipos["dominio"] = len(sospechosos)
             for s in sospechosos:
-                alertas.append(f"Dominio con riesgo {s['riesgo']}: {s['dominio']}. {s['motivo']}")
+                veces = f" (consultas: {vistos[s['dominio']]})" if s["dominio"] in vistos else ""
+                alertas.append(f"Dominio con riesgo {s['riesgo']}: {s['dominio']}{veces}. {s['motivo']}")
             estado["pendientes"] = estado["pendientes"][MAX_DOMINIOS:]
         except (OSError, ValueError, KeyError) as error:
             fallos.append(f"Luna no respondió ({explicar(error)}); lo intento en la próxima revisión")
+    try:
+        anotar_historial(len(conectados), len(nuevos), alertas, "; ".join(fallos))
+    except (OSError, sqlite3.Error) as error:
+        fallos.append(f"no pude guardar el historial ({error})")
     # Al ejecutarse solo, un fallo avisa la primera vez, para que no pase inadvertido.
     fallo = "; ".join(fallos)
     if fallo and SOLO and fallo != estado.get("fallo"):
-        tipos["incompleta"] = 1
         alertas.append(f"Revisión incompleta: {fallo}.")
     estado["fallo"] = fallo
     if all(os.environ.get(nombre) for nombre in WHATSAPP):
-        problema = avisar_por_whatsapp(estado, len(conectados), len(nuevos), tipos)
+        problema = avisar_por_whatsapp(estado, len(conectados), len(nuevos), alertas)
         if problema and SOLO:
             alertas.append(f"No salió el aviso por WhatsApp: {problema}.")
     guardar(estado)
@@ -500,6 +551,7 @@ if __name__ == "__main__":
     opciones.add_argument("--entrar", action="store_true", help="pedir usuario y contraseña de AdGuard Home")
     opciones.add_argument("--configurar", action="store_true", help="guardar las credenciales cifradas")
     opciones.add_argument("--repasar", action="store_true", help="revisar con IA también los dominios conocidos")
+    opciones.add_argument("--historial", nargs="?", const="", metavar="TEXTO", help="ver las alertas pasadas")
     opciones.add_argument("--programar", action="store_true", help="ejecutarlo cada hora")
     opciones.add_argument("--desprogramar", action="store_true", help="quitar la tarea programada")
     opciones.add_argument("--configurar-whatsapp", action="store_true", help="guardar los datos de WhatsApp cifrados")
@@ -510,6 +562,8 @@ if __name__ == "__main__":
     datos = opciones.parse_args()
     if datos.nombrar:
         nombrar(int(datos.nombrar[0]), datos.nombrar[1])
+    elif datos.historial is not None:
+        ver_historial(datos.historial)
     elif datos.configurar:
         configurar()
     elif datos.configurar_whatsapp:
@@ -520,7 +574,8 @@ if __name__ == "__main__":
         os.environ.update(leer_secretos())
         if not all(os.environ.get(nombre) for nombre in WHATSAPP):
             sys.exit("Primero ejecuta: python vigilante.py --configurar-whatsapp")
-        problema = enviar_whatsapp(0, 0, {})
+        problema = enviar_whatsapp(0, 0, [para_whatsapp(
+            "ESTO ES UNA PRUEBA. Dominio con riesgo alto: banco-falso.example (consultas: 3). Imita a un banco.")])
         print(f"No salió: {problema}." if problema else "Meta aceptó el aviso. Comprueba que llegó a tu WhatsApp.")
     elif datos.programar:
         programar()
