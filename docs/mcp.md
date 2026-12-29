@@ -8,12 +8,13 @@
 
 | Herramienta | Qué devuelve |
 |---|---|
-| `resumen` | Revisiones de los últimos días, cuáles quedaron incompletas y por qué, dominios nuevos y número de alertas |
+| `resumen` | Revisiones de los últimos días, cuáles quedaron incompletas y por qué, dominios nuevos, número de alertas y dominios sin evaluar |
 | `buscar_alertas` | Alertas con su fecha, filtradas por texto y por días |
+| `dominios_sin_evaluar` | Dominios que la IA del vigilante no pudo revisar, por ejemplo por falta de créditos, y desde cuándo esperan |
 
-No puede cambiar nada: la base se abre en modo de solo lectura y no hay ninguna herramienta para escribir. Tampoco puede leer las credenciales, las MAC ni la lista completa de dominios visitados.
+No puede cambiar nada: la base se abre en modo de solo lectura y no hay ninguna herramienta para escribir. Tampoco puede leer las credenciales, las MAC ni la lista completa de dominios visitados: solo los que esperan evaluación.
 
-**Privacidad:** lo que el asistente consulta, como la IP local de un equipo o un dominio sospechoso, llega a la empresa que lo ofrece.
+**Privacidad:** lo que el asistente consulta, como la IP local de un equipo, un dominio sospechoso o los dominios sin evaluar, llega a la empresa que lo ofrece.
 
 ## Instalar
 
@@ -35,6 +36,12 @@ python vigilante_mcp.py --conectar-claude
 ```
 
 Agrega el servidor a `claude_desktop_config.json` sin tocar lo demás y guarda antes una copia. Actualiza todas las carpetas de Claude que encuentra, porque la ubicación [cambia según la instalación](https://github.com/anthropics/claude-code/issues/26073). Abre Claude y pregunta: «Usa vigilante-red y dime qué alertas hubo esta semana».
+
+## Suplir a la IA del vigilante
+
+Si la IA del vigilante se queda sin créditos, los dominios nuevos quedan en espera. Mientras recargas, pide al asistente: «Usa vigilante-red, revisa los dominios sin evaluar y dime cuáles te parecen riesgosos».
+
+El asistente solo lee, así que su opinión no queda guardada. Cuando la IA del vigilante vuelva, revisará también esos dominios. Además, el asistente solo trabaja cuando le preguntas: no reemplaza la revisión de cada hora.
 
 ## Google Antigravity
 
