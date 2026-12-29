@@ -1,6 +1,7 @@
 """Pruebas del servidor MCP con un historial inventado. Se saltan si no está instalado el SDK."""
 import asyncio
 import contextlib
+import importlib.util
 import io
 import sqlite3
 import tempfile
@@ -11,12 +12,12 @@ from unittest import mock
 
 import vigilante as v
 
-try:
-    from mcp import Client
-
-    import vigilante_mcp as m
-except ImportError:
+if importlib.util.find_spec("mcp") is None:
     raise unittest.SkipTest('falta el SDK: python -m pip install "mcp>=2.4,<3"')
+
+from mcp import Client
+
+import vigilante_mcp as m
 
 
 class ServidorMCP(unittest.TestCase):

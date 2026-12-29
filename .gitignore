@@ -6,4 +6,14 @@ alertas.txt
 historial.db*
 ultima-revision.txt
 tarea.xml
+
+# Entornos y secretos locales
+.env
+.env.*
+.venv/
+venv/
+
+# Cachés de Python y pytest
 __pycache__/
+*.pyc
+.pytest_cache/

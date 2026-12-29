@@ -12,6 +12,18 @@ from contextlib import closing
 from pathlib import Path
 from unittest import mock
 
+# Variables que lee vigilante.py. Se quitan del entorno para que las pruebas
+# no dependan de lo que tenga definido el usuario ni peguen a APIs reales.
+VARIABLES_ENTORNO = (
+    "ADGUARD_PASS", "ADGUARD_URL", "ADGUARD_USER",
+    "OPENAI_API_KEY",
+    "USERDOMAIN", "USERNAME",
+    "VIGILANTE_AVISO", "VIGILANTE_MODELO", "VIGILANTE_RED",
+    "WHATSAPP_ID", "WHATSAPP_NUMERO", "WHATSAPP_TOKEN",
+)
+for _nombre in VARIABLES_ENTORNO:
+    os.environ.pop(_nombre, None)
+
 import vigilante as v
 
 ARP = """
@@ -32,11 +44,19 @@ class Vigilante(unittest.TestCase):
         self.addCleanup(carpeta.cleanup)
         self.alertas = Path(carpeta.name) / "alertas.txt"
         secretos = {"ADGUARD_USER": "u", "ADGUARD_PASS": "p", "OPENAI_API_KEY": "k"}
+        entorno = mock.patch.dict(os.environ)
+        entorno.start()
+        self.addCleanup(entorno.stop)
+        for nombre in VARIABLES_ENTORNO:
+            os.environ.pop(nombre, None)
+        os.environ.update(secretos)
         for parche in (mock.patch.object(v, "ESTADO", Path(carpeta.name) / "estado.json"),
                        mock.patch.object(v, "ALERTAS", self.alertas),
                        mock.patch.object(v, "HISTORIAL", Path(carpeta.name) / "historial.db"),
-                       mock.patch.object(v.subprocess, "run"),
-                       mock.patch.dict(os.environ, secretos)):
+                       mock.patch.object(v, "RED", "192.168.18.0/24"),
+                       mock.patch.object(v, "ADGUARD", "http://127.0.0.1:3001"),
+                       mock.patch.object(v, "MODELO", "gpt-5.6-luna"),
+                       mock.patch.object(v.subprocess, "run")):
             parche.start()
             self.addCleanup(parche.stop)
 
