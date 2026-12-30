@@ -1,10 +1,14 @@
 # Datos privados que el script crea en esta carpeta: nunca se suben
 estado.json
 estado.tmp
+estado.lock
 secretos.dat
+secretos.tmp
+*.tmp
 alertas.txt
 historial.db*
 ultima-revision.txt
+fallo-inesperado.txt
 tarea.xml
 
 # Entornos y secretos locales
