@@ -333,8 +333,11 @@ def arrancar():
     if SOLO:
         sys.stdout = sys.stderr = rutas.SALIDA.open("w", encoding="utf-8", buffering=1)
         print(dt.datetime.now().strftime("%Y-%m-%d %H:%M"))
-    if hasattr(sys.stdout, "reconfigure"):
-        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    # En Windows, si no se fija UTF-8, la consola y las tuberías usan otra página
+    # de códigos y los acentos de la ayuda y de los errores salen rotos.
+    for flujo in (sys.stdout, sys.stderr):
+        if hasattr(flujo, "reconfigure"):
+            flujo.reconfigure(encoding="utf-8", errors="replace")
     try:
         principal()
     except SystemExit:

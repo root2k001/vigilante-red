@@ -45,6 +45,15 @@ import vigilante as v
 CORRER = subprocess.run
 ABRIR = subprocess.Popen
 
+
+def correr_vigilante(comando, **opciones):
+    """Lee la salida como UTF-8: el programa escribe así también en Windows."""
+    opciones.setdefault("capture_output", True)
+    opciones.setdefault("text", True)
+    opciones.setdefault("encoding", "utf-8")
+    opciones.setdefault("errors", "replace")
+    return CORRER(comando, **opciones)
+
 ARCHIVOS = (
     "vigilante.py", "cli.py", "rutas.py", "configuracion.py", "red.py",
     "adguard.py", "ia.py", "avisos.py", "estado.py",
@@ -492,14 +501,14 @@ class Vigilante(unittest.TestCase):
         (carpeta / "estado.json").write_text("{esto no es json", encoding="utf-8")
         entorno = {k: val for k, val in os.environ.items() if k not in VARIABLES_ENTORNO}
         entorno["VIGILANTE_RED"] = "192.168.18.0/24"
-        primera = CORRER([sys.executable, str(carpeta / "vigilante.py"), "--solo", "--sin-ia"],
-                         cwd=carpeta, env=entorno, capture_output=True, text=True, timeout=20)
+        primera = correr_vigilante([sys.executable, str(carpeta / "vigilante.py"), "--solo", "--sin-ia"],
+                                   cwd=carpeta, env=entorno, timeout=20)
         self.assertNotEqual(primera.returncode, 0)
         alertas = (carpeta / "alertas.txt").read_text(encoding="utf-8")
         self.assertIn("Error inesperado", alertas)
         self.assertNotIn("aa:bb:cc:dd:ee:ff", alertas)
-        segunda = CORRER([sys.executable, str(carpeta / "vigilante.py"), "--solo", "--sin-ia"],
-                         cwd=carpeta, env=entorno, capture_output=True, text=True, timeout=20)
+        segunda = correr_vigilante([sys.executable, str(carpeta / "vigilante.py"), "--solo", "--sin-ia"],
+                                   cwd=carpeta, env=entorno, timeout=20)
         self.assertNotEqual(segunda.returncode, 0)
         self.assertEqual((carpeta / "alertas.txt").read_text(encoding="utf-8").count("Error inesperado"), 1)
 
@@ -509,10 +518,13 @@ class Vigilante(unittest.TestCase):
         copiar_programa(carpeta)
         entorno = {k: val for k, val in os.environ.items() if k not in VARIABLES_ENTORNO}
         entorno["VIGILANTE_RED"] = "no-es-una-red"
-        hecho = CORRER([sys.executable, str(carpeta / "vigilante.py"), "--sin-ia"],
-                       cwd=carpeta, env=entorno, capture_output=True, text=True, timeout=10)
+        hecho = correr_vigilante([sys.executable, str(carpeta / "vigilante.py"), "--sin-ia"],
+                                 cwd=carpeta, env=entorno, timeout=10)
         self.assertNotEqual(hecho.returncode, 0)
         self.assertIn("VIGILANTE_RED no es válida", hecho.stdout + hecho.stderr)
+        crudo = CORRER([sys.executable, str(carpeta / "vigilante.py"), "--sin-ia"],
+                       cwd=carpeta, env=entorno, capture_output=True, timeout=10)
+        self.assertIn("válida".encode("utf-8"), crudo.stdout + crudo.stderr)
 
     def test_adguard_url_invalida_da_un_mensaje_claro(self):
         for url in ("no-es-una-url", "ftp://127.0.0.1:3001", "http://", "127.0.0.1:3001"):
@@ -744,23 +756,23 @@ class BloqueoEntreProcesos(unittest.TestCase):
         )
         poseedor = ABRIR([sys.executable, "-c", codigo], cwd=carpeta,
                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                         text=True)
+                         text=True, encoding="utf-8")
         self.addCleanup(lambda: poseedor.kill() if poseedor.poll() is None else None)
         self.addCleanup(poseedor.stdout.close)
         self.addCleanup(poseedor.stderr.close)
         self.addCleanup(poseedor.stdin.close)
         linea = poseedor.stdout.readline()
         self.assertEqual(linea.strip(), "listo")
-        segunda = CORRER([sys.executable, str(carpeta / "vigilante.py"), "--nombrar", "1", "Router"],
-                         cwd=carpeta, capture_output=True, text=True, timeout=15)
+        segunda = correr_vigilante([sys.executable, str(carpeta / "vigilante.py"), "--nombrar", "1", "Router"],
+                                   cwd=carpeta, timeout=15)
         self.assertNotEqual(segunda.returncode, 0)
         self.assertIn("Ya hay otra ejecución", segunda.stdout + segunda.stderr)
         estado = json.loads((carpeta / "estado.json").read_text(encoding="utf-8"))
         self.assertEqual(estado["equipos"]["aa:bb:cc:00:00:01"]["nombre"], "")
         poseedor.kill()
         poseedor.wait(timeout=10)
-        tercera = CORRER([sys.executable, str(carpeta / "vigilante.py"), "--nombrar", "1", "Router"],
-                         cwd=carpeta, capture_output=True, text=True, timeout=15)
+        tercera = correr_vigilante([sys.executable, str(carpeta / "vigilante.py"), "--nombrar", "1", "Router"],
+                                   cwd=carpeta, timeout=15)
         self.assertEqual(tercera.returncode, 0, tercera.stdout + tercera.stderr)
         estado = json.loads((carpeta / "estado.json").read_text(encoding="utf-8"))
         self.assertEqual(estado["equipos"]["aa:bb:cc:00:00:01"]["nombre"], "Router")
@@ -778,12 +790,15 @@ class HumoDesdeOtroDirectorio(unittest.TestCase):
         self.addCleanup(lambda: shutil.rmtree(programa, ignore_errors=True))
         self.addCleanup(lambda: shutil.rmtree(otro, ignore_errors=True))
         copiar_programa(programa)
-        hecho = CORRER([sys.executable, str(programa / "vigilante.py"), "--help"],
-                       cwd=otro, env=self.entorno(), capture_output=True, text=True, timeout=10)
+        hecho = correr_vigilante([sys.executable, str(programa / "vigilante.py"), "--help"],
+                                 cwd=otro, env=self.entorno(), timeout=10)
         self.assertEqual(hecho.returncode, 0, hecho.stdout + hecho.stderr)
         self.assertIn("vigilante.py", hecho.stdout)
         self.assertIn("--retirar", hecho.stdout)
         self.assertIn("módulos", hecho.stdout)
+        crudo = CORRER([sys.executable, str(programa / "vigilante.py"), "--help"],
+                       cwd=otro, env=self.entorno(), capture_output=True, timeout=10)
+        self.assertIn("módulos".encode("utf-8"), crudo.stdout)
         self.assertFalse((otro / "estado.json").exists())
         self.assertFalse((otro / "historial.db").exists())
 
@@ -802,14 +817,14 @@ class HumoDesdeOtroDirectorio(unittest.TestCase):
             base.execute("CREATE TABLE alertas (fecha TEXT, texto TEXT)")
             base.execute("INSERT INTO revisiones VALUES ('2026-01-02 10:00', 1, 0, '')")
             base.execute("INSERT INTO alertas VALUES ('2026-01-02 10:00', 'Equipo nuevo 1 en 192.168.18.1')")
-        nombrar = CORRER([sys.executable, str(programa / "vigilante.py"), "--nombrar", "1", "Router"],
-                         cwd=otro, env=self.entorno(), capture_output=True, text=True, timeout=15)
+        nombrar = correr_vigilante([sys.executable, str(programa / "vigilante.py"), "--nombrar", "1", "Router"],
+                                   cwd=otro, env=self.entorno(), timeout=15)
         self.assertEqual(nombrar.returncode, 0, nombrar.stdout + nombrar.stderr)
         estado_guardado = json.loads((programa / "estado.json").read_text(encoding="utf-8"))
         self.assertEqual(estado_guardado["equipos"]["aa:bb:cc:00:00:01"]["nombre"], "Router")
         self.assertTrue((programa / "estado.lock").exists())
-        historial = CORRER([sys.executable, str(programa / "vigilante.py"), "--historial"],
-                           cwd=otro, env=self.entorno(), capture_output=True, text=True, timeout=15)
+        historial = correr_vigilante([sys.executable, str(programa / "vigilante.py"), "--historial"],
+                                     cwd=otro, env=self.entorno(), timeout=15)
         self.assertEqual(historial.returncode, 0, historial.stdout + historial.stderr)
         self.assertIn("Equipo nuevo 1", historial.stdout)
         self.assertTrue((programa / "historial.db").exists())
@@ -825,8 +840,8 @@ class HumoDesdeOtroDirectorio(unittest.TestCase):
         self.addCleanup(lambda: shutil.rmtree(otro, ignore_errors=True))
         copiar_programa(programa)
         (programa / "estado.json").write_text("{esto no es json", encoding="utf-8")
-        hecho = CORRER([sys.executable, str(programa / "vigilante.py"), "--solo", "--sin-ia"],
-                       cwd=otro, env=self.entorno(), capture_output=True, text=True, timeout=20)
+        hecho = correr_vigilante([sys.executable, str(programa / "vigilante.py"), "--solo", "--sin-ia"],
+                                 cwd=otro, env=self.entorno(), timeout=20)
         self.assertNotEqual(hecho.returncode, 0)
         self.assertTrue((programa / "ultima-revision.txt").exists())
         self.assertIn("Error inesperado", (programa / "ultima-revision.txt").read_text(encoding="utf-8"))
@@ -869,20 +884,24 @@ class FacilidadDeUso(unittest.TestCase):
             cli.revisar(True)
         return pantalla.getvalue()
 
-    def correr(self, *args):
+    def correr(self, *args, crudo=False):
         programa = Path(tempfile.mkdtemp())
         otro = Path(tempfile.mkdtemp())
         self.addCleanup(lambda: shutil.rmtree(programa, ignore_errors=True))
         self.addCleanup(lambda: shutil.rmtree(otro, ignore_errors=True))
         copiar_programa(programa)
         entorno = {k: val for k, val in os.environ.items() if k not in VARIABLES_ENTORNO}
-        return CORRER([sys.executable, str(programa / "vigilante.py"), *args],
-                      cwd=otro, env=entorno, capture_output=True, text=True, timeout=10)
+        comando = [sys.executable, str(programa / "vigilante.py"), *args]
+        if crudo:
+            return CORRER(comando, cwd=otro, env=entorno, capture_output=True, timeout=10)
+        return correr_vigilante(comando, cwd=otro, env=entorno, timeout=10)
 
     def test_opciones_que_se_contradicen_dan_un_mensaje_claro(self):
         hecho = self.correr("--configurar", "--historial")
         self.assertEqual(hecho.returncode, 2)
         self.assertIn("una sola acción", hecho.stdout + hecho.stderr)
+        crudo = self.correr("--configurar", "--historial", crudo=True)
+        self.assertIn("acción".encode("utf-8"), crudo.stdout + crudo.stderr)
         otra = self.correr("--repasar", "--sin-ia")
         self.assertEqual(otra.returncode, 2)
         self.assertIn("--repasar necesita la IA", otra.stdout + otra.stderr)
