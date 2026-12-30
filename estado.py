@@ -76,8 +76,20 @@ def cargar():
         estado.setdefault("pendientes", [])
         estado.setdefault("ultima", "")
         estado.setdefault("aprendio_dominios", False)
+        asegurar_siguiente_numero(estado)
         return estado
-    return {"equipos": {}, "dominios": [], "pendientes": [], "ultima": "", "aprendio_dominios": False}
+    return {"equipos": {}, "dominios": [], "pendientes": [], "ultima": "",
+            "aprendio_dominios": False, "siguiente_numero": 1}
+
+
+def asegurar_siguiente_numero(estado):
+    """El próximo número no baja aunque se retire el último equipo. Los archivos viejos no traen este campo."""
+    usados = [equipo.get("numero", 0) for equipo in estado.get("equipos", {}).values()]
+    minimo = (max(usados) + 1) if usados else 1
+    actual = estado.get("siguiente_numero")
+    if not isinstance(actual, int) or actual < minimo:
+        estado["siguiente_numero"] = minimo
+    return estado["siguiente_numero"]
 
 
 def guardar(estado):

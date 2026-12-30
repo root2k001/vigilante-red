@@ -37,7 +37,7 @@ def hace_horas(marca, horas):
 
 def revisar(usar_ia, repasar=False):
     with estado.con_bloqueo():
-        _revisar(usar_ia, repasar)
+        return _revisar(usar_ia, repasar)
 
 
 def _revisar(usar_ia, repasar=False):
@@ -45,7 +45,8 @@ def _revisar(usar_ia, repasar=False):
     # Si la revisión anterior se cortó después de guardar, esas alertas siguen pendientes de aviso.
     alertas = list(datos.get("avisos") or [])
     vistos, nuevos = {}, []
-    primera_vez = not datos["equipos"]
+    # Si se retiraron todos, el inventario ya empezó: un equipo que vuelve avisa como nuevo.
+    primera_vez = not datos["equipos"] and datos.get("siguiente_numero", 1) == 1
 
     try:
         red.red_vigilada()
@@ -63,8 +64,9 @@ def _revisar(usar_ia, repasar=False):
         conectados = {}
     for mac, ip in conectados.items():
         if mac not in datos["equipos"]:
-            numero = len(datos["equipos"]) + 1
+            numero = estado.asegurar_siguiente_numero(datos)
             datos["equipos"][mac] = {"numero": numero, "nombre": ""}
+            datos["siguiente_numero"] = numero + 1
             if not primera_vez:
                 pista = ", MAC aleatoria, quizá un celular" if red.mac_aleatoria(mac) else ""
                 alertas.append(f"Equipo nuevo {numero} en {ip}{pista}")
@@ -157,6 +159,7 @@ def _revisar(usar_ia, repasar=False):
         print(f"REPASO: {len(datos['repaso'])} dominios conocidos aún por revisar.")
     if not fallo and not datos["pendientes"] and not datos.get("repaso") and not alertas:
         print("Revisión completa, sin alertas.")
+    return bool(fallo)
 
 
 def nombrar(numero, nombre):
@@ -168,6 +171,62 @@ def nombrar(numero, nombre):
                 estado.guardar(datos)
                 return print(f"Equipo {numero}: {nombre}")
         sys.exit(f"No existe el equipo {numero}.")
+
+
+def retirar(numero):
+    """Saca el equipo del inventario. Su número no se reutiliza."""
+    with estado.con_bloqueo():
+        datos = estado.cargar()
+        for mac, equipo in list(datos["equipos"].items()):
+            if equipo["numero"] == numero:
+                del datos["equipos"][mac]
+                estado.asegurar_siguiente_numero(datos)
+                estado.guardar(datos)
+                return print(f"Retiré el equipo {numero}. Si vuelve a conectarse, avisaré como nuevo.")
+        sys.exit(f"No existe el equipo {numero}.")
+
+
+def uso_incorrecto(mensaje):
+    print(mensaje)
+    raise SystemExit(2)
+
+
+def comprobar_opciones(datos):
+    """Rechaza combinaciones que se contradicen. --sin-ia con --entrar sigue valiendo."""
+    acciones = []
+    if datos.nombrar:
+        acciones.append("--nombrar")
+    if datos.retirar is not None:
+        acciones.append("--retirar")
+    if datos.historial is not None:
+        acciones.append("--historial")
+    if datos.configurar:
+        acciones.append("--configurar")
+    if datos.configurar_whatsapp:
+        acciones.append("--configurar-whatsapp")
+    if datos.quitar_whatsapp:
+        acciones.append("--quitar-whatsapp")
+    if datos.probar_whatsapp:
+        acciones.append("--probar-whatsapp")
+    if datos.programar:
+        acciones.append("--programar")
+    if datos.desprogramar:
+        acciones.append("--desprogramar")
+    de_revision = []
+    if datos.sin_ia:
+        de_revision.append("--sin-ia")
+    if datos.entrar:
+        de_revision.append("--entrar")
+    if datos.repasar:
+        de_revision.append("--repasar")
+    if datos.solo:
+        de_revision.append("--solo")
+    if len(acciones) > 1:
+        uso_incorrecto("Usa una sola acción a la vez. Recibí: " + ", ".join(acciones) + ".")
+    if acciones and de_revision:
+        uso_incorrecto(f"{de_revision[0]} solo vale en una revisión, no junto con {acciones[0]}.")
+    if datos.repasar and datos.sin_ia:
+        uso_incorrecto("--repasar necesita la IA: no lo combines con --sin-ia.")
 
 
 def programar():
@@ -213,7 +272,15 @@ def programar():
 
 
 def principal():
-    opciones = argparse.ArgumentParser(description="Vigila los equipos y dominios de la red")
+    opciones = argparse.ArgumentParser(
+        description="Vigila los equipos y dominios de la red",
+        epilog=("vigilante.py es la entrada. El resto está en módulos de esta carpeta: "
+                "configuración, red, AdGuard, IA, avisos, estado e historial, y esta línea de comandos. "
+                "Los datos siguen junto a vigilante.py. "
+                "Códigos de salida: 0 si terminó bien; 1 si la revisión quedó incompleta o hubo un error; "
+                "2 si las opciones no se pueden usar juntas. "
+                "--sin-ia se puede combinar con --entrar. --repasar no se combina con --sin-ia."),
+        formatter_class=argparse.RawDescriptionHelpFormatter)
     opciones.add_argument("--sin-ia", action="store_true", help="no usar la API de OpenAI")
     opciones.add_argument("--entrar", action="store_true", help="pedir usuario y contraseña de AdGuard Home")
     opciones.add_argument("--configurar", action="store_true", help="guardar las credenciales cifradas")
@@ -225,10 +292,14 @@ def principal():
     opciones.add_argument("--probar-whatsapp", action="store_true", help="enviar un aviso de prueba")
     opciones.add_argument("--quitar-whatsapp", action="store_true", help="apagar los avisos por WhatsApp")
     opciones.add_argument("--solo", action="store_true", help=argparse.SUPPRESS)
-    opciones.add_argument("--nombrar", nargs=2, metavar=("NUMERO", "NOMBRE"))
+    opciones.add_argument("--nombrar", nargs=2, metavar=("NUMERO", "NOMBRE"), help="poner nombre a un equipo")
+    opciones.add_argument("--retirar", type=int, metavar="NUMERO", help="sacar un equipo del inventario")
     datos = opciones.parse_args()
+    comprobar_opciones(datos)
     if datos.nombrar:
         nombrar(int(datos.nombrar[0]), datos.nombrar[1])
+    elif datos.retirar is not None:
+        retirar(datos.retirar)
     elif datos.historial is not None:
         estado.ver_historial(datos.historial)
     elif datos.configurar:
@@ -254,7 +325,8 @@ def principal():
         if datos.entrar:
             os.environ["ADGUARD_USER"] = input("Usuario de AdGuard Home: ").strip()
             os.environ["ADGUARD_PASS"] = getpass.getpass("Contraseña (no se ve al escribir): ")
-        revisar(not datos.sin_ia, datos.repasar)
+        if revisar(not datos.sin_ia, datos.repasar):
+            sys.exit(1)
 
 
 def arrancar():

@@ -7,6 +7,7 @@ Uso:
   python vigilante.py --repasar      Pide a Luna que revise también los dominios ya conocidos
   python vigilante.py --entrar       Pide las credenciales de AdGuard Home solo para esta vez
   python vigilante.py --nombrar 3 "Laptop"    Pone nombre al equipo 3
+  python vigilante.py --retirar 3    Saca el equipo 3 del inventario; su número no se reutiliza
   python vigilante.py --historial    Muestra las últimas alertas; con un texto detrás, solo las que lo tengan
   python vigilante.py --programar    Lo ejecuta cada hora mientras tengas la sesión abierta
   python vigilante.py --desprogramar Quita esa tarea
