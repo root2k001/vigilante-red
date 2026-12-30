@@ -10,7 +10,8 @@ from contextlib import closing
 from pathlib import Path
 from unittest import mock
 
-import vigilante as v
+import estado
+import rutas
 
 if importlib.util.find_spec("mcp") is None:
     raise unittest.SkipTest('falta el SDK: python -m pip install "mcp>=2.4,<3"')
@@ -25,8 +26,8 @@ class ServidorMCP(unittest.TestCase):
         carpeta = tempfile.TemporaryDirectory()
         self.addCleanup(carpeta.cleanup)
         base = Path(carpeta.name) / "historial.db"
-        for parche in (mock.patch.object(v, "HISTORIAL", base), mock.patch.object(m, "HISTORIAL", base),
-                       mock.patch.object(v, "ALERTAS", Path(carpeta.name) / "alertas.txt")):
+        for parche in (mock.patch.object(rutas, "HISTORIAL", base), mock.patch.object(m, "HISTORIAL", base),
+                       mock.patch.object(rutas, "ALERTAS", Path(carpeta.name) / "alertas.txt")):
             parche.start()
             self.addCleanup(parche.stop)
 
@@ -42,8 +43,8 @@ class ServidorMCP(unittest.TestCase):
         self.assertIn("Todavía no hay historial", respuesta.content[0].text)
 
     def test_resume_y_busca(self):
-        v.anotar_historial(3, 2, ["Equipo nuevo 2", "Dominio con riesgo alto: banc0.xyz. Raro."], "")
-        v.anotar_historial(3, 0, [], "sin red")
+        estado.anotar_historial(3, 2, ["Equipo nuevo 2", "Dominio con riesgo alto: banc0.xyz. Raro."], "")
+        estado.anotar_historial(3, 0, [], "sin red")
         resumen = self.llamar("resumen").structured_content
         self.assertEqual((resumen["revisiones"], resumen["alertas"], resumen["revisiones_incompletas"]), (2, 2, 1))
         self.assertEqual(self.llamar("buscar_alertas", texto="BANC0").structured_content["total"], 1)
@@ -51,10 +52,10 @@ class ServidorMCP(unittest.TestCase):
         self.assertEqual(self.llamar("buscar_alertas", limite=1).structured_content["mostradas"], 1)
 
     def test_lista_los_dominios_que_la_ia_no_evaluo(self):
-        v.anotar_historial(3, 2, [], "sin créditos", ["a.com", "b.com"])
-        with closing(sqlite3.connect(v.HISTORIAL)) as base, base:
+        estado.anotar_historial(3, 2, [], "sin créditos", ["a.com", "b.com"])
+        with closing(sqlite3.connect(rutas.HISTORIAL)) as base, base:
             base.execute("UPDATE sin_evaluar SET fecha = '2026-01-02 10:00'")
-        v.anotar_historial(3, 1, [], "sin créditos", ["a.com", "b.com", "c.com"])
+        estado.anotar_historial(3, 1, [], "sin créditos", ["a.com", "b.com", "c.com"])
         self.assertEqual(self.llamar("resumen").structured_content["dominios_sin_evaluar"], 3)
         lista = self.llamar("dominios_sin_evaluar", limite=2).structured_content
         self.assertEqual((lista["total"], lista["mostrados"]), (3, 2))
@@ -63,17 +64,17 @@ class ServidorMCP(unittest.TestCase):
                          {"2026-01-02 10:00": ["b.com"]})
 
     def test_un_historial_de_la_version_anterior_no_rompe_el_resumen(self):
-        v.anotar_historial(3, 0, ["Equipo nuevo 2"], "")
-        with closing(sqlite3.connect(v.HISTORIAL)) as base, base:
+        estado.anotar_historial(3, 0, ["Equipo nuevo 2"], "")
+        with closing(sqlite3.connect(rutas.HISTORIAL)) as base, base:
             base.execute("DROP TABLE sin_evaluar")
         self.assertIsNone(self.llamar("resumen").structured_content["dominios_sin_evaluar"])
         self.assertIn("Ejecuta antes", self.llamar("dominios_sin_evaluar").content[0].text)
         with contextlib.redirect_stdout(io.StringIO()) as pantalla:
-            v.ver_historial("")
+            estado.ver_historial("")
         self.assertIn("Alertas: 1.", pantalla.getvalue())
 
     def test_no_puede_cambiar_el_historial(self):
-        v.anotar_historial(3, 0, ["Equipo nuevo 2"], "")
+        estado.anotar_historial(3, 0, ["Equipo nuevo 2"], "")
         with self.assertRaises(sqlite3.OperationalError):
             m.consultar("DELETE FROM alertas", ())
 
