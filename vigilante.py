@@ -1,6 +1,7 @@
 """Vigilante de red: avisa de equipos nuevos y de dominios raros.
 
 Uso:
+  python vigilante.py --demo         Muestra una revisión con datos de ejemplo, sin red ni claves
   python vigilante.py --configurar   Guarda cifradas las credenciales de AdGuard Home y la clave de la API
   python vigilante.py --sin-ia       Solo inventario y dominios nuevos, sin usar la API
   python vigilante.py                Además pide a Luna que revise los dominios nuevos
@@ -22,6 +23,7 @@ Los secretos quedan en secretos.dat, cifrados por Windows para tu usuario. Tambi
 dar como variables de entorno: OPENAI_API_KEY, ADGUARD_USER, ADGUARD_PASS.
 
 El programa está partido en módulos junto a este archivo. Los datos siguen en esta carpeta.
+--demo no lee ni escribe esos datos.
 """
 import cli
 

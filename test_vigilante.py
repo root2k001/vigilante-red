@@ -56,7 +56,7 @@ def correr_vigilante(comando, **opciones):
 
 ARCHIVOS = (
     "vigilante.py", "cli.py", "rutas.py", "configuracion.py", "red.py",
-    "adguard.py", "ia.py", "avisos.py", "estado.py",
+    "adguard.py", "ia.py", "avisos.py", "estado.py", "demo.py",
 )
 
 
@@ -795,6 +795,7 @@ class HumoDesdeOtroDirectorio(unittest.TestCase):
         self.assertEqual(hecho.returncode, 0, hecho.stdout + hecho.stderr)
         self.assertIn("vigilante.py", hecho.stdout)
         self.assertIn("--retirar", hecho.stdout)
+        self.assertIn("--demo", hecho.stdout)
         self.assertIn("módulos", hecho.stdout)
         crudo = CORRER([sys.executable, str(programa / "vigilante.py"), "--help"],
                        cwd=otro, env=self.entorno(), capture_output=True, timeout=10)
@@ -967,6 +968,125 @@ class FacilidadDeUso(unittest.TestCase):
              mock.patch.object(adguard, "leer_dominios", return_value=({"a.com": 1}, "x")), \
              contextlib.redirect_stdout(io.StringIO()):
             cli.principal()
+
+
+class ModoDemo(unittest.TestCase):
+    DATOS = ("estado.json", "estado.tmp", "estado.lock", "historial.db", "alertas.txt",
+             "secretos.dat", "secretos.tmp", "ultima-revision.txt", "fallo-inesperado.txt")
+
+    def entorno_con_secretos(self):
+        entorno = {k: val for k, val in os.environ.items() if k not in VARIABLES_ENTORNO}
+        entorno.update({
+            "ADGUARD_USER": "usuario-real",
+            "ADGUARD_PASS": "clave-real",
+            "OPENAI_API_KEY": "sk-real-no-usar",
+            "WHATSAPP_TOKEN": "t" * 50,
+            "WHATSAPP_ID": "1234567890",
+            "WHATSAPP_NUMERO": "51999999999",
+            "VIGILANTE_RED": "192.168.18.0/24",
+            "ADGUARD_URL": "http://127.0.0.1:3001",
+        })
+        return entorno
+
+    def copiar_con_datos(self):
+        programa = Path(tempfile.mkdtemp())
+        otro = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: shutil.rmtree(programa, ignore_errors=True))
+        self.addCleanup(lambda: shutil.rmtree(otro, ignore_errors=True))
+        copiar_programa(programa)
+        (programa / "estado.json").write_text('{"marca": "NO-TOCAR-ESTADO"}', encoding="utf-8")
+        (programa / "alertas.txt").write_text("NO-TOCAR-ALERTAS\n", encoding="utf-8")
+        (programa / "secretos.dat").write_bytes(b"NO-TOCAR-SECRETOS")
+        (programa / "ultima-revision.txt").write_text("NO-TOCAR-SALIDA\n", encoding="utf-8")
+        (programa / "historial.db").write_bytes(b"NO-TOCAR-HISTORIAL")
+        (programa / "estado.lock").write_bytes(b"NO-TOCAR-LOCK")
+        return programa, otro
+
+    def huellas(self, carpeta):
+        marcas = {}
+        for nombre in self.DATOS:
+            ruta = carpeta / nombre
+            marcas[nombre] = ruta.read_bytes() if ruta.exists() else None
+        return marcas
+
+    def test_demo_muestra_datos_de_ejemplo_y_no_toca_red_ni_archivos(self):
+        programa, otro = self.copiar_con_datos()
+        antes = self.huellas(programa)
+        lanzador = otro / "lanzar_demo.py"
+        lanzador.write_text(
+            "import runpy, socket, subprocess, sys, urllib.request\n"
+            "def prohibido(*a, **k):\n"
+            "    raise RuntimeError('el demo no debe tocar la red')\n"
+            "socket.socket = prohibido\n"
+            "socket.create_connection = prohibido\n"
+            "socket.getaddrinfo = prohibido\n"
+            "urllib.request.urlopen = prohibido\n"
+            "_abrir = urllib.request.OpenerDirector.open\n"
+            "def abrir(self, *a, **k):\n"
+            "    prohibido()\n"
+            "urllib.request.OpenerDirector.open = abrir\n"
+            "_run = subprocess.run\n"
+            "def run(cmd, *a, **k):\n"
+            "    nombre = cmd[0] if isinstance(cmd, (list, tuple)) else cmd\n"
+            "    texto = str(nombre).lower()\n"
+            "    if texto.endswith('ping') or texto.endswith('ping.exe') or texto in ('arp', 'arp.exe'):\n"
+            "        prohibido()\n"
+            "    if 'powershell' in texto:\n"
+            "        prohibido()\n"
+            "    return _run(cmd, *a, **k)\n"
+            "subprocess.run = run\n"
+            f"sys.argv = [{str(programa / 'vigilante.py')!r}, '--demo']\n"
+            f"sys.path.insert(0, {str(programa)!r})\n"
+            f"runpy.run_path({str(programa / 'vigilante.py')!r}, run_name='__main__')\n",
+            encoding="utf-8")
+        hecho = correr_vigilante([sys.executable, str(lanzador)], cwd=otro,
+                                 env=self.entorno_con_secretos(), timeout=15)
+        self.assertEqual(hecho.returncode, 0, hecho.stdout + hecho.stderr)
+        salida = hecho.stdout
+        self.assertIn("datos de ejemplo", salida)
+        self.assertIn("192.0.2.", salida)
+        self.assertIn("banco-falso.example", salida)
+        self.assertIn("ALERTA: Equipo nuevo 4", salida)
+        self.assertIn("MAC aleatoria", salida)
+        self.assertNotIn("192.168.18.", salida)
+        self.assertNotIn("NO-TOCAR", salida)
+        self.assertNotIn("sk-real-no-usar", salida)
+        self.assertNotIn("No pude abrir secretos.dat", salida)
+        self.assertEqual(self.huellas(programa), antes)
+        self.assertFalse((otro / "estado.json").exists())
+        self.assertFalse((otro / "historial.db").exists())
+        self.assertFalse((otro / "alertas.txt").exists())
+        crudo = CORRER([sys.executable, str(programa / "vigilante.py"), "--demo"],
+                       cwd=otro, env=self.entorno_con_secretos(), capture_output=True, timeout=15)
+        self.assertEqual(crudo.returncode, 0, crudo.stderr)
+        self.assertIn("ejemplo".encode("utf-8"), crudo.stdout)
+        self.assertEqual(self.huellas(programa), antes)
+
+    def test_demo_no_se_combina_con_otras_opciones(self):
+        programa, otro = self.copiar_con_datos()
+        hecho = correr_vigilante([sys.executable, str(programa / "vigilante.py"), "--demo", "--historial"],
+                                 cwd=otro, env=self.entorno_con_secretos(), timeout=10)
+        self.assertEqual(hecho.returncode, 2)
+        self.assertIn("una sola acción", hecho.stdout + hecho.stderr)
+        otra = correr_vigilante([sys.executable, str(programa / "vigilante.py"), "--demo", "--sin-ia"],
+                                cwd=otro, env=self.entorno_con_secretos(), timeout=10)
+        self.assertEqual(otra.returncode, 2)
+        self.assertIn("solo vale en una revisión", otra.stdout + otra.stderr)
+
+    def test_demo_reutiliza_la_presentacion_real(self):
+        import demo
+        pantalla = io.StringIO()
+        with contextlib.redirect_stdout(pantalla):
+            demo.ejecutar()
+        texto = pantalla.getvalue()
+        self.assertIn("Equipos que respondieron:", texto)
+        self.assertIn("Luna revisó", texto)
+        self.assertIn("ALERTA:", texto)
+        self.assertIn("Revisiones desde", texto)
+        self.assertIn("banco-falso.example", texto)
+        self.assertIn("Equipo 1: Router", texto)
+        self.assertIn("00:00:5e:", texto)
+        self.assertNotIn("192.168.", texto)
 
 
 if __name__ == "__main__":
