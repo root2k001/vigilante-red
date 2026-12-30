@@ -782,6 +782,8 @@ class HumoDesdeOtroDirectorio(unittest.TestCase):
                        cwd=otro, env=self.entorno(), capture_output=True, text=True, timeout=10)
         self.assertEqual(hecho.returncode, 0, hecho.stdout + hecho.stderr)
         self.assertIn("vigilante.py", hecho.stdout)
+        self.assertIn("--retirar", hecho.stdout)
+        self.assertIn("módulos", hecho.stdout)
         self.assertFalse((otro / "estado.json").exists())
         self.assertFalse((otro / "historial.db").exists())
 
@@ -831,6 +833,121 @@ class HumoDesdeOtroDirectorio(unittest.TestCase):
         self.assertFalse((otro / "ultima-revision.txt").exists())
         self.assertFalse((otro / "alertas.txt").exists())
         self.assertTrue((programa / "alertas.txt").exists())
+
+
+class FacilidadDeUso(unittest.TestCase):
+    def setUp(self):
+        carpeta = tempfile.TemporaryDirectory()
+        self.addCleanup(carpeta.cleanup)
+        self.alertas = Path(carpeta.name) / "alertas.txt"
+        entorno = mock.patch.dict(os.environ)
+        entorno.start()
+        self.addCleanup(entorno.stop)
+        for nombre in VARIABLES_ENTORNO:
+            os.environ.pop(nombre, None)
+        os.environ.update({"ADGUARD_USER": "u", "ADGUARD_PASS": "p", "OPENAI_API_KEY": "k"})
+        self.carpeta = Path(carpeta.name)
+        for parche in (mock.patch.object(rutas, "ESTADO", self.carpeta / "estado.json"),
+                       mock.patch.object(rutas, "ALERTAS", self.alertas),
+                       mock.patch.object(rutas, "HISTORIAL", self.carpeta / "historial.db"),
+                       mock.patch.object(rutas, "SECRETOS", self.carpeta / "secretos.dat"),
+                       mock.patch.object(rutas, "CARPETA", self.carpeta),
+                       mock.patch.object(configuracion, "RED", "192.168.18.0/24"),
+                       mock.patch.object(configuracion, "ADGUARD", "http://127.0.0.1:3001"),
+                       mock.patch.object(configuracion, "MODELO", "gpt-5.6-luna"),
+                       mock.patch("subprocess.run")):
+            parche.start()
+            self.addCleanup(parche.stop)
+
+    def revisar(self, equipos=ROUTER, dominios=(), luna=None, fallo_adguard=None):
+        pantalla = io.StringIO()
+        leer = mock.Mock(return_value=(dict.fromkeys(dominios, 1), "x"), side_effect=fallo_adguard)
+        with mock.patch.object(red, "buscar_equipos", return_value=equipos), \
+             mock.patch.object(adguard, "leer_dominios", leer), \
+             mock.patch.object(ia, "preguntar_a_luna", mock.Mock(return_value=[], side_effect=luna)), \
+             contextlib.redirect_stdout(pantalla):
+            cli.revisar(True)
+        return pantalla.getvalue()
+
+    def correr(self, *args):
+        programa = Path(tempfile.mkdtemp())
+        otro = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: shutil.rmtree(programa, ignore_errors=True))
+        self.addCleanup(lambda: shutil.rmtree(otro, ignore_errors=True))
+        copiar_programa(programa)
+        entorno = {k: val for k, val in os.environ.items() if k not in VARIABLES_ENTORNO}
+        return CORRER([sys.executable, str(programa / "vigilante.py"), *args],
+                      cwd=otro, env=entorno, capture_output=True, text=True, timeout=10)
+
+    def test_opciones_que_se_contradicen_dan_un_mensaje_claro(self):
+        hecho = self.correr("--configurar", "--historial")
+        self.assertEqual(hecho.returncode, 2)
+        self.assertIn("una sola acción", hecho.stdout + hecho.stderr)
+        otra = self.correr("--repasar", "--sin-ia")
+        self.assertEqual(otra.returncode, 2)
+        self.assertIn("--repasar necesita la IA", otra.stdout + otra.stderr)
+        mezcla = self.correr("--nombrar", "1", "Router", "--sin-ia")
+        self.assertEqual(mezcla.returncode, 2)
+        self.assertIn("solo vale en una revisión", mezcla.stdout + mezcla.stderr)
+
+    def test_sin_ia_con_entrar_sigue_siendo_valido(self):
+        with mock.patch.object(sys, "argv", ["vigilante.py", "--sin-ia", "--entrar"]), \
+             mock.patch("builtins.input", return_value="u"), \
+             mock.patch.object(cli.getpass, "getpass", return_value="p"), \
+             mock.patch.object(cli, "revisar", return_value=False) as revisar, \
+             mock.patch.object(configuracion, "aplicar_credenciales"):
+            cli.principal()
+        revisar.assert_called_once_with(False, False)
+
+    def test_retirar_no_reutiliza_el_numero_y_el_que_vuelve_avisa_como_nuevo(self):
+        self.revisar()
+        self.revisar(ROUTER | CELULAR)
+        pantalla = io.StringIO()
+        with contextlib.redirect_stdout(pantalla):
+            cli.retirar(2)
+        self.assertIn("Retiré el equipo 2", pantalla.getvalue())
+        datos = json.loads(rutas.ESTADO.read_text(encoding="utf-8"))
+        self.assertNotIn("02:bb:cc:00:00:09", datos["equipos"])
+        self.assertEqual(datos["siguiente_numero"], 3)
+        salida = self.revisar(ROUTER | CELULAR)
+        self.assertIn("Equipo nuevo 3", salida)
+        self.assertNotIn("Equipo nuevo 2", salida)
+
+    def test_retirar_el_ultimo_tampoco_reutiliza_el_numero(self):
+        self.revisar()
+        with contextlib.redirect_stdout(io.StringIO()):
+            cli.retirar(1)
+        datos = json.loads(rutas.ESTADO.read_text(encoding="utf-8"))
+        self.assertEqual(datos["equipos"], {})
+        self.assertEqual(datos["siguiente_numero"], 2)
+        salida = self.revisar()
+        self.assertIn("Equipo nuevo 2", salida)
+        self.assertNotIn("Equipo nuevo 1", salida)
+
+    def test_retirar_un_numero_que_no_existe_lo_dice(self):
+        self.revisar()
+        with self.assertRaises(SystemExit) as error:
+            cli.retirar(9)
+        self.assertIn("No existe el equipo 9", str(error.exception))
+
+    def test_una_revision_incompleta_sale_con_codigo_1(self):
+        pantalla = io.StringIO()
+        with mock.patch.object(sys, "argv", ["vigilante.py", "--sin-ia"]), \
+             mock.patch.object(red, "buscar_equipos", return_value=ROUTER), \
+             mock.patch.object(adguard, "leer_dominios",
+                               side_effect=urllib.error.HTTPError("", 401, "", None, io.BytesIO())), \
+             contextlib.redirect_stdout(pantalla):
+            with self.assertRaises(SystemExit) as error:
+                cli.principal()
+        self.assertEqual(error.exception.code, 1)
+        self.assertIn("REVISIÓN INCOMPLETA", pantalla.getvalue())
+
+    def test_una_revision_completa_sigue_saliendo_con_codigo_0(self):
+        with mock.patch.object(sys, "argv", ["vigilante.py", "--sin-ia"]), \
+             mock.patch.object(red, "buscar_equipos", return_value=ROUTER), \
+             mock.patch.object(adguard, "leer_dominios", return_value=({"a.com": 1}, "x")), \
+             contextlib.redirect_stdout(io.StringIO()):
+            cli.principal()
 
 
 if __name__ == "__main__":
