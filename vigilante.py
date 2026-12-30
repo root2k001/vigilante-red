@@ -22,6 +22,7 @@ dar como variables de entorno: OPENAI_API_KEY, ADGUARD_USER, ADGUARD_PASS.
 """
 import argparse
 import base64
+import contextlib
 import ctypes
 import datetime as dt
 import getpass
@@ -61,6 +62,12 @@ SOLO = "--solo" in sys.argv   # así lo llama la tarea programada, sin ventana
 SIN_VENTANA = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 MAX_DOMINIOS = 150   # dominios que se mandan a la IA por revisión
 MAX_PAGINAS = 40     # páginas de 500 registros que se leen de AdGuard
+MAX_EQUIPOS_RED = 1024   # tope de direcciones: una /22. Más grande tardaría demasiado en los pings
+HORAS_SIN_AVANCE = 3     # horas sin un registro nuevo de AdGuard antes de avisar
+MAX_LLAMADAS_IA = 6      # tope de llamadas a la IA por revisión, también al partir un lote
+MAX_CORTES_IA = 3        # veces seguidas que un lote cortado puede bloquear la cola
+SECRETOS_ENTORNO = ("OPENAI_API_KEY", "ADGUARD_USER", "ADGUARD_PASS", *WHATSAPP)
+_bloqueo = None          # archivo del bloqueo; queda abierto mientras dura la ejecución
 
 
 # --- Secretos ---------------------------------------------------------------
@@ -87,17 +94,41 @@ def cifrado_windows(funcion, datos):
 
 
 def leer_secretos():
+    """Devuelve los secretos, {} si no hay archivo, o None si existe y no se pudo descifrar."""
     if os.name != "nt" or not SECRETOS.exists():
         return {}
     try:
         return json.loads(cifrado_windows("CryptUnprotectData", SECRETOS.read_bytes()))
     except (OSError, ValueError):
-        print("No pude abrir secretos.dat. Ejecuta otra vez: python vigilante.py --configurar")
-        return {}
+        print("No pude abrir secretos.dat. No lo voy a sobrescribir. "
+              "Si hace falta, bórralo y ejecuta: python vigilante.py --configurar")
+        return None
+
+
+def secretos_o_vacio():
+    return leer_secretos() or {}
+
+
+def secretos_para_guardar():
+    """Los secretos actuales. Si el archivo existe y no se abre, aborta para no pisarlo."""
+    if os.name != "nt":
+        sys.exit("Esto solo funciona en Windows. Usa variables de entorno.")
+    datos = leer_secretos()
+    if datos is None:
+        sys.exit("No pude abrir secretos.dat. No guardé nada, para no pisarlo.")
+    return datos
 
 
 def guardar_secretos(secretos):
-    SECRETOS.write_bytes(cifrado_windows("CryptProtectData", json.dumps(secretos).encode()))
+    temporal = SECRETOS.with_name("secretos.tmp")
+    temporal.write_bytes(cifrado_windows("CryptProtectData", json.dumps(secretos).encode()))
+    temporal.replace(SECRETOS)
+
+
+def aplicar_credenciales():
+    """Carga secretos.dat sin pisar lo que ya venga en el entorno: gana la variable de entorno."""
+    for nombre, valor in secretos_o_vacio().items():
+        os.environ.setdefault(nombre, valor)
 
 
 def pedir_digitos(pregunta, minimo, maximo):
@@ -118,19 +149,19 @@ def configurar_whatsapp():
         sys.exit("Eso no parece un token de Meta: es un texto largo y sin espacios. No guardé nada.")
     identificador = pedir_digitos("Identificador del número de teléfono (Phone number ID): ", 10, 20)
     numero = pedir_digitos("Tu número de WhatsApp, con código de país: ", 8, 15)
-    guardar_secretos(leer_secretos() | dict(zip(WHATSAPP, (token, identificador, numero))))
+    guardar_secretos(secretos_para_guardar() | dict(zip(WHATSAPP, (token, identificador, numero))))
     print("Guardado y cifrado. Todavía no envié nada. Pruébalo con: python vigilante.py --probar-whatsapp")
 
 
 def quitar_whatsapp():
-    guardar_secretos({nombre: valor for nombre, valor in leer_secretos().items() if nombre not in WHATSAPP})
+    guardar_secretos({nombre: valor for nombre, valor in secretos_para_guardar().items() if nombre not in WHATSAPP})
     print("Avisos por WhatsApp apagados y datos borrados de esta PC.")
 
 
 def configurar():
     if os.name != "nt":
         sys.exit("--configurar solo funciona en Windows. Usa variables de entorno.")
-    secretos = leer_secretos()
+    secretos = secretos_para_guardar()
     print("Deja en blanco lo que no quieras cambiar. Lo secreto no se ve al escribirlo o pegarlo.")
     respuestas = {
         "ADGUARD_USER": input("Usuario de AdGuard Home: "),
@@ -141,8 +172,8 @@ def configurar():
     guardar_secretos(secretos)
     nombres = {"ADGUARD_USER": "usuario", "ADGUARD_PASS": "contraseña", "OPENAI_API_KEY": "clave de la API"}
     print("Guardado y cifrado:", ", ".join(texto for nombre, texto in nombres.items() if nombre in secretos))
-    os.environ.update(secretos)
-    if "ADGUARD_USER" in secretos and "ADGUARD_PASS" in secretos:
+    aplicar_credenciales()
+    if os.environ.get("ADGUARD_USER") and os.environ.get("ADGUARD_PASS"):
         try:
             pedir_adguard("status")
             print("AdGuard Home aceptó el usuario y la contraseña.")
@@ -168,9 +199,23 @@ def leer_arp(texto, red):
     return equipos
 
 
+def red_vigilada():
+    """La red a vigilar. Falla con un mensaje claro si VIGILANTE_RED no sirve, antes de hacer pings."""
+    try:
+        red = ipaddress.ip_network(RED, strict=False)
+    except ValueError:
+        raise ValueError(f"VIGILANTE_RED no es válida: {RED}. Usa una red IPv4, por ejemplo 192.168.18.0/24.")
+    if red.version != 4:
+        raise ValueError(f"VIGILANTE_RED debe ser una red IPv4, no {RED}.")
+    if red.num_addresses > MAX_EQUIPOS_RED:
+        raise ValueError(f"VIGILANTE_RED es demasiado grande: {RED}. Usa como máximo una /22 "
+                         f"({MAX_EQUIPOS_RED} direcciones).")
+    return red
+
+
 def buscar_equipos():
     """Hace ping a toda la red para que Windows llene su tabla ARP y la lee."""
-    red = ipaddress.ip_network(RED)
+    red = red_vigilada()
     opciones = ["-n", "1", "-w", "500"] if os.name == "nt" else ["-c", "1", "-W", "1"]
 
     def ping(ip):
@@ -192,8 +237,13 @@ def mac_aleatoria(mac):
 # --- Dominios consultados (AdGuard Home) ------------------------------------
 
 def hora(texto):
-    """Convierte la hora de AdGuard, que trae nanosegundos, a datetime."""
-    texto = re.sub(r"(\.\d{6})\d+", r"\1", texto).replace("Z", "+00:00")
+    """Convierte la hora de AdGuard, con cualquier cantidad de decimales, a datetime."""
+    texto = texto.replace("Z", "+00:00")
+
+    def rellenar(coincide):
+        return "." + (coincide.group(1) + "000000")[:6]
+
+    texto = re.sub(r"\.(\d+)", rellenar, texto, count=1)
     return dt.datetime.fromisoformat(texto)
 
 
@@ -206,16 +256,26 @@ def pedir_adguard(ruta):
 
 
 def leer_dominios(desde):
-    """Devuelve ({dominio: veces}, hora del registro más reciente)."""
+    """Devuelve ({dominio: veces}, hora del registro más reciente).
+
+    Un registro vacío no borra `ultima`: se conserva la hora anterior. Un registro
+    con hora muy adelantada se ignora, para no tapar las consultas siguientes.
+    """
     dominios, reciente, anterior = {}, desde, ""
+    tope = dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=1)
     for _ in range(MAX_PAGINAS):
         consulta = urllib.parse.urlencode({"limit": 500, "older_than": anterior})
         pagina = pedir_adguard(f"querylog?{consulta}")
         registros = pagina.get("data") or []
         for registro in registros:
-            if desde and hora(registro["time"]) <= hora(desde):
+            cuando = hora(registro["time"])
+            if cuando.tzinfo is None:
+                cuando = cuando.replace(tzinfo=dt.timezone.utc)
+            if cuando > tope:
+                continue
+            if desde and cuando <= hora(desde):
                 return dominios, reciente
-            if not reciente or hora(registro["time"]) > hora(reciente):
+            if not reciente or cuando > hora(reciente):
                 reciente = registro["time"]
             nombre = registro["question"]["name"].rstrip(".").lower()
             if "." in nombre and not nombre.endswith((".arpa", ".local", ".lan")):
@@ -243,6 +303,10 @@ ESQUEMA = {
 }
 
 
+class RespuestaCortada(ValueError):
+    """La IA no entregó una revisión usable: incompleta, vacía, cortada o rechazada."""
+
+
 def preguntar_a_luna(dominios):
     """Manda solo nombres de dominio: ni IP, ni MAC, ni quién los visitó."""
     cuerpo = {
@@ -254,10 +318,38 @@ def preguntar_a_luna(dominios):
         "Content-Type": "application/json", "Authorization": f"Bearer {os.environ['OPENAI_API_KEY']}"})
     with urllib.request.urlopen(pedido, timeout=120) as respuesta:
         datos = json.load(respuesta)
-    texto = "".join(parte.get("text", "") for bloque in datos["output"] if bloque["type"] == "message"
-                    for parte in bloque["content"])
+    if datos.get("status") in ("incomplete", "failed", "cancelled"):
+        motivo = (datos.get("incomplete_details") or {}).get("reason") or datos.get("status")
+        raise RespuestaCortada(f"la respuesta quedó incompleta ({motivo})")
+    textos, rechazo = [], False
+    for bloque in datos.get("output") or []:
+        if bloque.get("type") != "message":
+            continue
+        for parte in bloque.get("content") or []:
+            if parte.get("type") == "refusal":
+                rechazo = True
+            elif parte.get("text"):
+                textos.append(parte["text"])
+    if rechazo and not textos:
+        raise RespuestaCortada("el modelo rechazó la revisión")
+    texto = "".join(textos)
+    if not texto.strip():
+        raise RespuestaCortada("la respuesta llegó vacía")
+    try:
+        hallados = json.loads(texto)["sospechosos"]
+    except (ValueError, KeyError, TypeError) as error:
+        raise RespuestaCortada("la respuesta llegó cortada") from error
     enviados = set(dominios)
-    return [s for s in json.loads(texto)["sospechosos"] if s["dominio"] in enviados]
+    sospechosos, descartados = [], 0
+    for hallazgo in hallados:
+        dominio = str(hallazgo.get("dominio", "")).rstrip(".").lower()
+        if dominio in enviados:
+            sospechosos.append({**hallazgo, "dominio": dominio})
+        else:
+            descartados += 1
+    if descartados:
+        print(f"OJO: descarté {descartados} hallazgo(s) porque el dominio no coincidía con los enviados.")
+    return sospechosos
 
 
 # --- Avisos -----------------------------------------------------------------
@@ -305,18 +397,25 @@ def toca_resumen(ultimo, ahora):
     return dt.datetime.fromisoformat(ultimo) < corte
 
 
-def resultado(alertas, sin_evaluar):
-    """Texto de la última variable de la plantilla. Si hay dominios en espera, no deja un «sin alertas» a secas."""
+def resultado(alertas, sin_evaluar, fallo=""):
+    """Texto de la última variable de la plantilla.
+
+    Si hay dominios en espera o un fallo vigente, no deja un «sin alertas» a secas.
+    """
     texto = " | ".join(alertas).rstrip(".") or "sin alertas nuevas"
     if sin_evaluar:
         siguen = "dominio sigue" if sin_evaluar == 1 else "dominios siguen"
         texto += f"{' |' if alertas else ', pero'} {sin_evaluar} {siguen} sin evaluar por la IA"
-    return texto
+    if fallo:
+        extra = f"revisión incompleta: {fallo}"
+        texto = extra if texto == "sin alertas nuevas" else f"{texto} | {extra}"
+    return texto if len(texto) <= MAX_DETALLE else texto[:MAX_DETALLE - 1] + "…"
 
 
-def enviar_whatsapp(equipos, dominios, alertas, sin_evaluar=0):
+def enviar_whatsapp(equipos, dominios, alertas, sin_evaluar=0, fallo=""):
     """Manda las cantidades y el detalle de las alertas, nunca una MAC. Devuelve el fallo, o ""."""
-    valores = (dt.datetime.now().strftime("%d/%m %H:%M"), equipos, dominios, resultado(alertas, sin_evaluar))
+    valores = (dt.datetime.now().strftime("%d/%m %H:%M"), equipos, dominios,
+               resultado(alertas, sin_evaluar, fallo))
     cuerpo = {
         "messaging_product": "whatsapp", "to": os.environ["WHATSAPP_NUMERO"], "type": "template",
         "template": {"name": PLANTILLA, "language": {"code": IDIOMA}, "components": [
@@ -393,9 +492,75 @@ def ver_historial(texto):
 
 # --- Programa ---------------------------------------------------------------
 
+def archivo_bloqueo():
+    return ESTADO.with_name("estado.lock")
+
+
+def tomar_bloqueo():
+    """Toma un bloqueo del sistema sobre estado.lock. Si el proceso muere, el sistema lo suelta."""
+    global _bloqueo
+    if _bloqueo is not None:
+        return
+    ruta = archivo_bloqueo()
+    archivo = open(ruta, "a+b")
+    archivo.seek(0, os.SEEK_END)
+    if archivo.tell() == 0:
+        archivo.write(b"0")
+        archivo.flush()
+    archivo.seek(0)
+    try:
+        if os.name == "nt":
+            import msvcrt
+            msvcrt.locking(archivo.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(archivo.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        archivo.close()
+        raise SystemExit("Ya hay otra ejecución del vigilante usando estado.json. Espera a que termine.")
+    _bloqueo = archivo
+
+
+def soltar_bloqueo():
+    global _bloqueo
+    if _bloqueo is None:
+        return
+    try:
+        if os.name == "nt":
+            import msvcrt
+            _bloqueo.seek(0)
+            msvcrt.locking(_bloqueo.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(_bloqueo.fileno(), fcntl.LOCK_UN)
+    finally:
+        _bloqueo.close()
+        _bloqueo = None
+
+
+@contextlib.contextmanager
+def con_bloqueo():
+    tomar_bloqueo()
+    try:
+        yield
+    finally:
+        soltar_bloqueo()
+
+
 def cargar():
     if ESTADO.exists():
-        return json.loads(ESTADO.read_text(encoding="utf-8"))
+        try:
+            estado = json.loads(ESTADO.read_text(encoding="utf-8"))
+        except ValueError as error:
+            raise ValueError("estado.json está dañado y no se puede leer") from error
+        if not isinstance(estado, dict):
+            raise ValueError("estado.json está dañado y no se puede leer")
+        estado.setdefault("equipos", {})
+        estado.setdefault("dominios", [])
+        estado.setdefault("pendientes", [])
+        estado.setdefault("ultima", "")
+        estado.setdefault("aprendio_dominios", False)
+        return estado
     return {"equipos": {}, "dominios": [], "pendientes": [], "ultima": "", "aprendio_dominios": False}
 
 
@@ -403,6 +568,54 @@ def guardar(estado):
     temporal = ESTADO.with_suffix(".tmp")
     temporal.write_text(json.dumps(estado, indent=1, ensure_ascii=False), encoding="utf-8")
     temporal.replace(ESTADO)
+
+
+def sin_secretos(texto):
+    """Quita secretos y MAC completas de un aviso. El texto puede acabar en alertas.txt o en WhatsApp."""
+    texto = str(texto)
+    for nombre in SECRETOS_ENTORNO:
+        valor = os.environ.get(nombre)
+        if valor:
+            texto = texto.replace(valor, "***")
+    return re.sub(r"(?:[0-9a-fA-F]{2}[:-]){5}[0-9a-fA-F]{2}",
+                  lambda m: m.group(0)[:8] + ":…", texto)
+
+
+def archivo_fallo_inesperado():
+    return ESTADO.with_name("fallo-inesperado.txt")
+
+
+def avisar_inesperado(error):
+    """Avisa de un error no previsto. El mismo aviso no se repite en la siguiente hora."""
+    mensaje = sin_secretos(f"Error inesperado: {error}")
+    previo = ""
+    try:
+        if ESTADO.exists():
+            previo = json.loads(ESTADO.read_text(encoding="utf-8")).get("fallo_inesperado", "")
+    except (OSError, ValueError, AttributeError):
+        previo = ""
+    if not previo and archivo_fallo_inesperado().exists():
+        previo = archivo_fallo_inesperado().read_text(encoding="utf-8")
+    print(mensaje)
+    if mensaje != previo:
+        try:
+            avisar([mensaje])
+        except OSError:
+            pass
+        try:
+            with con_bloqueo():
+                if ESTADO.exists():
+                    estado = json.loads(ESTADO.read_text(encoding="utf-8"))
+                    if isinstance(estado, dict):
+                        estado["fallo_inesperado"] = mensaje
+                        guardar(estado)
+        except (OSError, ValueError, TypeError, SystemExit):
+            pass
+        try:
+            archivo_fallo_inesperado().write_text(mensaje, encoding="utf-8")
+        except OSError:
+            pass
+    return mensaje
 
 
 def explicar(error):
@@ -422,32 +635,160 @@ def explicar(error):
     return motivos.get(codigo, error)
 
 
-def avisar_por_whatsapp(estado, equipos, dominios, alertas):
-    """Escribe si hay alertas o toca el resumen diario. Lo que no salga queda para la próxima revisión."""
+def encolar_whatsapp(estado, alertas, dominios):
+    """Deja las alertas en la cola de WhatsApp, sin enviar todavía."""
     ahora = dt.datetime.now()
     previo = estado.get("whatsapp") or {"dominios": 0, "resumen": ahora.isoformat(), "fallo": ""}
-    dominios += previo["dominios"]
-    pendientes = previo.get("alertas", []) + [para_whatsapp(alerta) for alerta in alertas]
-    resumen, problema = previo["resumen"], ""
+    estado["whatsapp"] = {
+        "dominios": previo.get("dominios", 0) + dominios,
+        "alertas": previo.get("alertas", []) + [para_whatsapp(alerta) for alerta in alertas],
+        "resumen": previo.get("resumen", ahora.isoformat()),
+        "fallo": previo.get("fallo", ""),
+    }
+
+
+def enviar_cola_whatsapp(estado, equipos):
+    """Envía la cola. Lo que no salga queda para la próxima revisión."""
+    ahora = dt.datetime.now()
+    previo = estado.get("whatsapp") or {"dominios": 0, "alertas": [], "resumen": ahora.isoformat(), "fallo": ""}
+    dominios, pendientes = previo.get("dominios", 0), list(previo.get("alertas", []))
+    resumen, problema = previo.get("resumen", ahora.isoformat()), ""
     grupos = repartir(pendientes) or ([[]] if toca_resumen(resumen, ahora) else [])
+    fallo = estado.get("fallo", "")
     for grupo in grupos[:MAX_MENSAJES]:
-        # El mensaje que vale como resumen del día dice también cuántos dominios esperan a la IA.
-        espera = len(estado.get("pendientes", [])) if toca_resumen(resumen, ahora) else 0
-        problema = enviar_whatsapp(equipos, dominios, grupo, espera)
+        # El mensaje que vale como resumen del día dice también cuántos dominios esperan a la IA
+        # y, si sigue vigente, el fallo de la revisión. Así un silencio no parece una buena noticia.
+        diario = toca_resumen(resumen, ahora)
+        espera = len(estado.get("pendientes", [])) if diario else 0
+        problema = enviar_whatsapp(equipos, dominios, grupo, espera, fallo if diario or not grupo else "")
         if problema:
             print(f"No salió el aviso por WhatsApp: {problema}.")
             break
         pendientes, dominios = pendientes[len(grupo):], 0
-        if toca_resumen(resumen, ahora):
+        if diario:
             resumen = ahora.isoformat()
     estado["whatsapp"] = {"dominios": dominios, "alertas": pendientes, "resumen": resumen, "fallo": problema}
-    return problema if problema != previo["fallo"] else ""
+    return problema if problema != previo.get("fallo", "") else ""
+
+
+def avisar_por_whatsapp(estado, equipos, dominios, alertas):
+    """Escribe si hay alertas o toca el resumen diario. Lo que no salga queda para la próxima revisión."""
+    encolar_whatsapp(estado, alertas, dominios)
+    return enviar_cola_whatsapp(estado, equipos)
+
+
+def hace_horas(marca, horas):
+    """True si `marca` es una fecha ISO y ya pasaron al menos esas horas."""
+    if not marca:
+        return False
+    try:
+        cuando = dt.datetime.fromisoformat(marca)
+    except ValueError:
+        return False
+    if cuando.tzinfo is None:
+        cuando = cuando.replace(tzinfo=dt.datetime.now().astimezone().tzinfo)
+    return dt.datetime.now(cuando.tzinfo) - cuando >= dt.timedelta(hours=horas)
+
+
+def iniciar_repaso(estado):
+    """Prepara la cola de --repasar sin volcar los dominios conocidos a pendientes ni reiniciarla."""
+    if estado.get("repaso"):
+        print("El repaso anterior sigue en curso; no lo reinicio.")
+        return
+    pendientes = set(estado.get("pendientes") or [])
+    estado["repaso"] = [d for d in estado["dominios"] if d not in pendientes]
+    print(f"Repaso: {len(estado['repaso'])} dominios conocidos en cola, sin mostrarlos por MCP.")
+
+
+def evaluar_con_ia(estado, vistos, alertas, fallos):
+    """Revisa un lote. Si la respuesta viene cortada, parte el lote. No bloquea la cola para siempre."""
+    pendientes = list(estado.get("pendientes") or [])
+    repaso = list(estado.get("repaso") or [])
+    if pendientes:
+        lote, origen = pendientes[:MAX_DOMINIOS], "pendientes"
+    elif repaso:
+        lote, origen = repaso[:MAX_DOMINIOS], "repaso"
+    else:
+        return
+    llamadas = {"n": 0}
+
+    def partir(grupo):
+        if not grupo:
+            return [], []
+        if llamadas["n"] >= MAX_LLAMADAS_IA:
+            return [], list(grupo)
+        llamadas["n"] += 1
+        try:
+            return preguntar_a_luna(grupo), []
+        except RespuestaCortada:
+            if len(grupo) == 1:
+                return [], list(grupo)
+            medio = len(grupo) // 2
+            s1, f1 = partir(grupo[:medio])
+            s2, f2 = partir(grupo[medio:])
+            return s1 + s2, f1 + f2
+
+    try:
+        sospechosos, fallidos = partir(lote)
+    except (OSError, ValueError, KeyError) as error:
+        fallos.append(f"Luna no respondió ({explicar(error)}); lo intento en la próxima revisión")
+        return
+
+    if sospechosos or not fallidos:
+        print(f"Luna revisó {len(lote) - len(fallidos)} dominios y señaló {len(sospechosos)}.")
+        for s in sospechosos:
+            veces = f" (consultas: {vistos[s['dominio']]})" if s["dominio"] in vistos else ""
+            alertas.append(f"Dominio con riesgo {s['riesgo']}: {s['dominio']}{veces}. {s['motivo']}")
+
+    resto = (pendientes if origen == "pendientes" else repaso)[len(lote):]
+    if not fallidos:
+        estado["cortes_ia"] = 0
+        if origen == "pendientes":
+            estado["pendientes"] = resto
+        else:
+            estado["repaso"] = resto
+        return
+
+    # Lo que sí se pudo revisar sale de la cola; lo cortado se reintenta, con un tope.
+    cortes = estado.get("cortes_ia", 0) + 1
+    estado["cortes_ia"] = cortes
+    if cortes >= MAX_CORTES_IA:
+        omitidos = estado.setdefault("ia_omitidos", [])
+        for dominio in fallidos:
+            if dominio not in omitidos:
+                omitidos.append(dominio)
+        fallos.append(f"Luna no pudo completar {len(fallidos)} dominio(s) tras varios intentos; "
+                      "sigo con el resto para no bloquear la cola")
+        estado["cortes_ia"] = 0
+        siguiente = resto
+    else:
+        fallos.append("Luna no entregó una revisión usable; parto el lote o lo intento en la próxima revisión")
+        siguiente = fallidos + resto
+    if origen == "pendientes":
+        estado["pendientes"] = siguiente
+    else:
+        estado["repaso"] = siguiente
 
 
 def revisar(usar_ia, repasar=False):
-    estado, alertas, fallos = cargar(), [], []
+    with con_bloqueo():
+        _revisar(usar_ia, repasar)
+
+
+def _revisar(usar_ia, repasar=False):
+    estado, fallos = cargar(), []
+    # Si la revisión anterior se cortó después de guardar, esas alertas siguen pendientes de aviso.
+    alertas = list(estado.get("avisos") or [])
     vistos, nuevos = {}, []
     primera_vez = not estado["equipos"]
+
+    try:
+        red_vigilada()
+    except ValueError as error:
+        print(error)
+        if SOLO:
+            avisar_inesperado(error)
+        raise SystemExit(str(error))
 
     conectados = buscar_equipos()
     for mac, ip in conectados.items():
@@ -463,9 +804,24 @@ def revisar(usar_ia, repasar=False):
         equipo = estado["equipos"][mac]
         print(f"  {equipo['numero']:>3}  {ip:<15}  {mac[:8]}:…  {equipo['nombre'] or '(sin nombre)'}")
 
+    if not conectados:
+        estado["sin_equipos"] = estado.get("sin_equipos", 0) + 1
+        if estado["sin_equipos"] >= 2:
+            fallos.append("ningún equipo respondió")
+    else:
+        estado["sin_equipos"] = 0
+
+    ahora = dt.datetime.now().isoformat()
     if os.environ.get("ADGUARD_USER") and os.environ.get("ADGUARD_PASS"):
         try:
+            anterior = estado["ultima"]
             vistos, estado["ultima"] = leer_dominios(estado["ultima"])
+            if estado["ultima"] and estado["ultima"] != anterior:
+                estado["ultima_avance"] = ahora
+            elif not estado.get("ultima_avance"):
+                estado["ultima_avance"] = ahora
+            elif hace_horas(estado["ultima_avance"], HORAS_SIN_AVANCE):
+                fallos.append("AdGuard Home lleva horas sin registrar consultas nuevas")
             conocidos = set(estado["dominios"])
             nuevos = [d for d in vistos if d not in conocidos]
             estado["dominios"] += nuevos
@@ -485,52 +841,63 @@ def revisar(usar_ia, repasar=False):
     else:
         fallos.append("faltan las credenciales de AdGuard Home, solo revisé equipos")
 
-    if repasar:
-        estado["pendientes"] = list(estado["dominios"])
+    if repasar and usar_ia:
+        iniciar_repaso(estado)
     if usar_ia and not os.environ.get("OPENAI_API_KEY"):
         fallos.append("falta la clave de la API, Luna no revisó nada")
-    if usar_ia and estado["pendientes"] and os.environ.get("OPENAI_API_KEY"):
-        lote = estado["pendientes"][:MAX_DOMINIOS]
-        try:
-            sospechosos = preguntar_a_luna(lote)
-            print(f"Luna revisó {len(lote)} dominios y señaló {len(sospechosos)}.")
-            for s in sospechosos:
-                veces = f" (consultas: {vistos[s['dominio']]})" if s["dominio"] in vistos else ""
-                alertas.append(f"Dominio con riesgo {s['riesgo']}: {s['dominio']}{veces}. {s['motivo']}")
-            estado["pendientes"] = estado["pendientes"][MAX_DOMINIOS:]
-        except (OSError, ValueError, KeyError) as error:
-            fallos.append(f"Luna no respondió ({explicar(error)}); lo intento en la próxima revisión")
+    if usar_ia and (estado["pendientes"] or estado.get("repaso")) and os.environ.get("OPENAI_API_KEY"):
+        evaluar_con_ia(estado, vistos, alertas, fallos)
     try:
+        # El historial y MCP solo ven los dominios nuevos que la IA aún no evaluó, no el repaso.
         anotar_historial(len(conectados), len(nuevos), alertas, "; ".join(fallos), estado["pendientes"])
     except (OSError, sqlite3.Error) as error:
         fallos.append(f"no pude guardar el historial ({error})")
     # Al ejecutarse solo, un fallo avisa la primera vez, para que no pase inadvertido.
     fallo = "; ".join(fallos)
     if fallo and SOLO and fallo != estado.get("fallo"):
-        alertas.append(f"Revisión incompleta: {fallo}.")
+        aviso = f"Revisión incompleta: {fallo}."
+        if aviso not in alertas:
+            alertas.append(aviso)
     estado["fallo"] = fallo
+    estado["fallo_inesperado"] = ""
     if all(os.environ.get(nombre) for nombre in WHATSAPP):
-        problema = avisar_por_whatsapp(estado, len(conectados), len(nuevos), alertas)
-        if problema and SOLO:
-            alertas.append(f"No salió el aviso por WhatsApp: {problema}.")
+        encolar_whatsapp(estado, alertas, len(nuevos))
+    # Primero se guarda la cola: si el proceso se corta, las alertas no se pierden.
+    estado["avisos"] = alertas
     guardar(estado)
+    if all(os.environ.get(nombre) for nombre in WHATSAPP):
+        problema = enviar_cola_whatsapp(estado, len(conectados))
+        if problema and SOLO:
+            extra = f"No salió el aviso por WhatsApp: {problema}."
+            if extra not in alertas:
+                alertas.append(extra)
+                estado["avisos"] = alertas
     avisar(alertas)
+    estado["avisos"] = []
+    guardar(estado)
+    try:
+        archivo_fallo_inesperado().unlink()
+    except OSError:
+        pass
     if fallo:
         print(f"REVISIÓN INCOMPLETA: {fallo}.")
     if estado["pendientes"]:
         print(f"PENDIENTE: {len(estado['pendientes'])} dominios sin evaluar por la IA.")
-    if not fallo and not estado["pendientes"] and not alertas:
+    if estado.get("repaso"):
+        print(f"REPASO: {len(estado['repaso'])} dominios conocidos aún por revisar.")
+    if not fallo and not estado["pendientes"] and not estado.get("repaso") and not alertas:
         print("Revisión completa, sin alertas.")
 
 
 def nombrar(numero, nombre):
-    estado = cargar()
-    for equipo in estado["equipos"].values():
-        if equipo["numero"] == numero:
-            equipo["nombre"] = nombre
-            guardar(estado)
-            return print(f"Equipo {numero}: {nombre}")
-    sys.exit(f"No existe el equipo {numero}.")
+    with con_bloqueo():
+        estado = cargar()
+        for equipo in estado["equipos"].values():
+            if equipo["numero"] == numero:
+                equipo["nombre"] = nombre
+                guardar(estado)
+                return print(f"Equipo {numero}: {nombre}")
+        sys.exit(f"No existe el equipo {numero}.")
 
 
 def programar():
@@ -575,12 +942,7 @@ def programar():
     print("Listo: se ejecuta en 2 minutos y luego cada hora. El resultado queda en ultima-revision.txt")
 
 
-if __name__ == "__main__":
-    if SOLO:
-        sys.stdout = sys.stderr = SALIDA.open("w", encoding="utf-8", buffering=1)
-        print(dt.datetime.now().strftime("%Y-%m-%d %H:%M"))
-    if hasattr(sys.stdout, "reconfigure"):
-        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+def principal():
     opciones = argparse.ArgumentParser(description="Vigila los equipos y dominios de la red")
     opciones.add_argument("--sin-ia", action="store_true", help="no usar la API de OpenAI")
     opciones.add_argument("--entrar", action="store_true", help="pedir usuario y contraseña de AdGuard Home")
@@ -606,7 +968,7 @@ if __name__ == "__main__":
     elif datos.quitar_whatsapp:
         quitar_whatsapp()
     elif datos.probar_whatsapp:
-        os.environ.update(leer_secretos())
+        aplicar_credenciales()
         if not all(os.environ.get(nombre) for nombre in WHATSAPP):
             sys.exit("Primero ejecuta: python vigilante.py --configurar-whatsapp")
         problema = enviar_whatsapp(0, 0, [para_whatsapp(
@@ -617,9 +979,23 @@ if __name__ == "__main__":
     elif datos.desprogramar:
         subprocess.run(["schtasks", "/Delete", "/TN", TAREA, "/F"])
     else:
-        for nombre, valor in leer_secretos().items():
-            os.environ.setdefault(nombre, valor)
+        aplicar_credenciales()
         if datos.entrar:
             os.environ["ADGUARD_USER"] = input("Usuario de AdGuard Home: ").strip()
             os.environ["ADGUARD_PASS"] = getpass.getpass("Contraseña (no se ve al escribir): ")
         revisar(not datos.sin_ia, datos.repasar)
+
+
+if __name__ == "__main__":
+    if SOLO:
+        sys.stdout = sys.stderr = SALIDA.open("w", encoding="utf-8", buffering=1)
+        print(dt.datetime.now().strftime("%Y-%m-%d %H:%M"))
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    try:
+        principal()
+    except SystemExit:
+        raise
+    except Exception as error:
+        avisar_inesperado(error)
+        sys.exit(1)

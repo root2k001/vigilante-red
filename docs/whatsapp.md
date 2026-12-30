@@ -1,6 +1,6 @@
 # Avisos por WhatsApp
 
-Son opcionales. El script escribe cuando hay alertas, con el detalle de cada una, y manda un resumen al día, desde las 20:00. Si la PC está apagada a esa hora, el resumen sale en la primera revisión posterior. Si la IA no pudo revisar algún dominio, el resumen dice cuántos siguen sin evaluar.
+Son opcionales. El script escribe cuando hay alertas, con el detalle de cada una, y manda un resumen al día, desde las 20:00. Si la PC está apagada a esa hora, el resumen sale en la primera revisión posterior. Si la IA no pudo revisar algún dominio, el resumen dice cuántos siguen sin evaluar. Si hay un fallo vigente, por ejemplo AdGuard Home rechazando la contraseña, el resumen lo nombra y no dice solo «sin alertas nuevas». La plantilla sigue teniendo las mismas 4 variables.
 
 > Probado con el número de prueba de Meta: el primer mensaje de `--probar-whatsapp` llegó, y puede tardar un minuto o más. El detalle de las alertas está probado con un servidor simulado; falta verlo con una alerta real.
 
@@ -38,7 +38,7 @@ Aviso del servicio Vigilante de red que activaste. Tu revisión programada del {
 | `{{1}}` | Fecha y hora | `24/12 20:00` |
 | `{{2}}` | Equipos que respondieron | `6` |
 | `{{3}}` | Dominios nuevos | `35` |
-| `{{4}}` | Alertas, o «sin alertas nuevas». En el resumen diario, también los dominios sin evaluar | `Dominio con riesgo alto: banc0[.]xyz (consultas: 3). Imita a un banco` |
+| `{{4}}` | Alertas, o «sin alertas nuevas». En el resumen diario, también los dominios sin evaluar y el fallo vigente, si lo hay | `Dominio con riesgo alto: banc0[.]xyz (consultas: 3). Imita a un banco` |
 
 El script envía siempre esas cuatro variables, en ese orden. Meta no acepta saltos de línea dentro de una variable, y el cuerpo admite 1024 caracteres. Por eso cada alerta va en una sola línea y el script limita su largo.
 
@@ -67,7 +67,7 @@ python vigilante.py --quitar-whatsapp
 
 ## Si Meta rechaza el envío
 
-El script muestra el motivo y la respuesta original de Meta.
+El script muestra el motivo y la respuesta original de Meta. Que Meta acepte el envío no confirma que el mensaje haya llegado al teléfono: eso solo se ve en WhatsApp.
 
 | Error | Qué revisar |
 |---|---|
