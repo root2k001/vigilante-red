@@ -68,6 +68,13 @@ MAX_LLAMADAS_IA = 6      # tope de llamadas a la IA por revisión, también al p
 MAX_CORTES_IA = 3        # veces seguidas que un lote cortado puede bloquear la cola
 SECRETOS_ENTORNO = ("OPENAI_API_KEY", "ADGUARD_USER", "ADGUARD_PASS", *WHATSAPP)
 _bloqueo = None          # archivo del bloqueo; queda abierto mientras dura la ejecución
+# Nombres de esta red o de uso interno: no salen de la PC hacia la IA.
+# .home.arpa ya entra por .arpa. .localhost, .localdomain e .intranet son el mismo caso.
+SUFIJOS_INTERNOS = (".arpa", ".local", ".lan", ".internal", ".home", ".corp",
+                    ".home.arpa", ".localhost", ".localdomain", ".intranet")
+# Meta no va a aceptar el mismo aviso si se reintenta igual: el contenido o la plantilla no sirven.
+# El token, el pago o un corte de red sí se reintentan, porque se pueden corregir.
+WHATSAPP_PERMANENTE = {100, 131008, 131009, 131021, 131051, 132005, 132007, 132012}
 
 
 # --- Secretos ---------------------------------------------------------------
@@ -153,9 +160,34 @@ def configurar_whatsapp():
     print("Guardado y cifrado. Todavía no envié nada. Pruébalo con: python vigilante.py --probar-whatsapp")
 
 
+def vaciar_cola_whatsapp():
+    """Borra las alertas que esperaban salir por WhatsApp. Devuelve cuántas había."""
+    if not ESTADO.exists():
+        return 0
+    with con_bloqueo():
+        estado = cargar()
+        cola = estado.get("whatsapp")
+        if not isinstance(cola, dict):
+            return 0
+        pendientes = list(cola.get("alertas") or [])
+        cola["alertas"] = []
+        cola["dominios"] = 0
+        cola["fallo"] = ""
+        estado["whatsapp"] = cola
+        guardar(estado)
+        return len(pendientes)
+
+
 def quitar_whatsapp():
     guardar_secretos({nombre: valor for nombre, valor in secretos_para_guardar().items() if nombre not in WHATSAPP})
+    try:
+        pendientes = vaciar_cola_whatsapp()
+    except (OSError, ValueError, SystemExit) as error:
+        print(f"Quité las credenciales, pero no pude vaciar la cola de WhatsApp ({error}).")
+        pendientes = None
     print("Avisos por WhatsApp apagados y datos borrados de esta PC.")
+    if pendientes:
+        print(f"También borré {pendientes} alerta(s) que esperaban salir por WhatsApp.")
 
 
 def configurar():
@@ -175,9 +207,12 @@ def configurar():
     aplicar_credenciales()
     if os.environ.get("ADGUARD_USER") and os.environ.get("ADGUARD_PASS"):
         try:
+            avisar_adguard()
             pedir_adguard("status")
             print("AdGuard Home aceptó el usuario y la contraseña.")
-        except (OSError, ValueError) as error:
+        except ValueError as error:
+            print(f"OJO: {error}")
+        except OSError as error:
             rechazo = getattr(error, "code", None) in (401, 403)
             print("OJO: AdGuard Home no aceptó el usuario o la contraseña. Ejecuta esto otra vez." if rechazo
                   else f"OJO: no pude comprobar AdGuard Home ({error}).")
@@ -200,13 +235,17 @@ def leer_arp(texto, red):
 
 
 def red_vigilada():
-    """La red a vigilar. Falla con un mensaje claro si VIGILANTE_RED no sirve, antes de hacer pings."""
+    """La red a vigilar. Falla con un mensaje claro si VIGILANTE_RED no sirve, antes de hacer pings.
+
+    Acepta la IP de un equipo con su máscara, como 192.168.1.10/24, y usa esa red.
+    """
     try:
         red = ipaddress.ip_network(RED, strict=False)
     except ValueError:
-        raise ValueError(f"VIGILANTE_RED no es válida: {RED}. Usa una red IPv4, por ejemplo 192.168.18.0/24.")
+        raise ValueError(f"VIGILANTE_RED no es válida: {RED}. Usa una red IPv4, por ejemplo "
+                         "192.168.18.0/24, o la IP de un equipo con su máscara, como 192.168.1.10/24.")
     if red.version != 4:
-        raise ValueError(f"VIGILANTE_RED debe ser una red IPv4, no {RED}.")
+        raise ValueError(f"VIGILANTE_RED debe ser una red IPv4, no {RED}. IPv6 no se vigila.")
     if red.num_addresses > MAX_EQUIPOS_RED:
         raise ValueError(f"VIGILANTE_RED es demasiado grande: {RED}. Usa como máximo una /22 "
                          f"({MAX_EQUIPOS_RED} direcciones).")
@@ -224,9 +263,15 @@ def buscar_equipos():
 
     with ThreadPoolExecutor(64) as grupo:
         list(grupo.map(ping, red.hosts()))
-    salida = subprocess.run(["arp", "-a"], capture_output=True, text=True, errors="replace",
-                            creationflags=SIN_VENTANA).stdout
-    return leer_arp(salida, red)
+    try:
+        lectura = subprocess.run(["arp", "-a"], capture_output=True, text=True, errors="replace",
+                                 creationflags=SIN_VENTANA)
+    except OSError as error:
+        raise OSError(f"no pude ejecutar arp ({error})") from error
+    if lectura.returncode:
+        detalle = (lectura.stderr or lectura.stdout or "").strip() or f"código {lectura.returncode}"
+        raise OSError(f"arp falló ({detalle})")
+    return leer_arp(lectura.stdout, red)
 
 
 def mac_aleatoria(mac):
@@ -247,12 +292,54 @@ def hora(texto):
     return dt.datetime.fromisoformat(texto)
 
 
+def url_adguard():
+    """La URL del panel de AdGuard Home. Falla con un mensaje claro si ADGUARD_URL no sirve."""
+    partes = urllib.parse.urlparse(ADGUARD)
+    if partes.scheme not in ("http", "https") or not partes.hostname:
+        raise ValueError(f"ADGUARD_URL no es válida: {ADGUARD}. "
+                         "Usa una URL como http://127.0.0.1:3001.")
+    return partes
+
+
+def adguard_en_esta_pc(partes=None):
+    """True si el panel está en esta PC: localhost o una dirección de loopback."""
+    host = (partes or url_adguard()).hostname
+    if not host:
+        return False
+    if host.lower() in ("localhost", "127.0.0.1", "::1"):
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def avisar_adguard():
+    """Comprueba ADGUARD_URL. HTTP hacia otro equipo avisa, pero no bloquea: en la LAN es un uso válido."""
+    partes = url_adguard()
+    if partes.scheme == "http" and not adguard_en_esta_pc(partes):
+        print("OJO: ADGUARD_URL usa HTTP hacia otro equipo. El usuario y la contraseña "
+              "de AdGuard Home viajan sin cifrar. En la red de casa se puede usar así.")
+    return partes
+
+
 def pedir_adguard(ruta):
+    partes = url_adguard()
     clave = f"{os.environ['ADGUARD_USER']}:{os.environ['ADGUARD_PASS']}".encode()
     cabecera = {"Authorization": "Basic " + base64.b64encode(clave).decode()}
-    pedido = urllib.request.Request(f"{ADGUARD}/control/{ruta}", headers=cabecera)
-    with urllib.request.urlopen(pedido, timeout=20) as respuesta:
+    pedido = urllib.request.Request(f"{ADGUARD.rstrip('/')}/control/{ruta}", headers=cabecera)
+    # En esta PC las credenciales no deben salir por un proxy del sistema.
+    if adguard_en_esta_pc(partes):
+        abrir = urllib.request.build_opener(urllib.request.ProxyHandler({})).open
+    else:
+        abrir = urllib.request.urlopen
+    with abrir(pedido, timeout=20) as respuesta:
         return json.load(respuesta)
+
+
+def dominio_interno(nombre):
+    """True si el nombre es de esta red o de uso interno, y no debe ir a la IA."""
+    return nombre == "localhost" or nombre.endswith(SUFIJOS_INTERNOS)
 
 
 def leer_dominios(desde):
@@ -260,6 +347,8 @@ def leer_dominios(desde):
 
     Un registro vacío no borra `ultima`: se conserva la hora anterior. Un registro
     con hora muy adelantada se ignora, para no tapar las consultas siguientes.
+    Los nombres internos no se guardan para la IA. Un nombre raro o con guion bajo
+    sí se guarda: esa rareza es justo la señal que se busca.
     """
     dominios, reciente, anterior = {}, desde, ""
     tope = dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=1)
@@ -278,7 +367,7 @@ def leer_dominios(desde):
             if not reciente or cuando > hora(reciente):
                 reciente = registro["time"]
             nombre = registro["question"]["name"].rstrip(".").lower()
-            if "." in nombre and not nombre.endswith((".arpa", ".local", ".lan")):
+            if "." in nombre and not dominio_interno(nombre):
                 dominios[nombre] = dominios.get(nombre, 0) + 1
         anterior = pagina.get("oldest") or ""
         if not registros or not anterior:
@@ -413,7 +502,11 @@ def resultado(alertas, sin_evaluar, fallo=""):
 
 
 def enviar_whatsapp(equipos, dominios, alertas, sin_evaluar=0, fallo=""):
-    """Manda las cantidades y el detalle de las alertas, nunca una MAC. Devuelve el fallo, o ""."""
+    """Manda las cantidades y el detalle de las alertas, nunca una MAC.
+
+    Devuelve (fallo, permanente). fallo es "" si Meta aceptó el envío: eso no
+    confirma que el mensaje haya llegado al teléfono.
+    """
     valores = (dt.datetime.now().strftime("%d/%m %H:%M"), equipos, dominios,
                resultado(alertas, sin_evaluar, fallo))
     cuerpo = {
@@ -425,7 +518,7 @@ def enviar_whatsapp(equipos, dominios, alertas, sin_evaluar=0, fallo=""):
         "Content-Type": "application/json", "Authorization": f"Bearer {os.environ['WHATSAPP_TOKEN']}"})
     try:
         with urllib.request.urlopen(pedido, timeout=30):
-            return ""
+            return "", False
     except urllib.error.HTTPError as error:
         try:
             detalle = json.load(error)["error"]
@@ -439,9 +532,10 @@ def enviar_whatsapp(equipos, dominios, alertas, sin_evaluar=0, fallo=""):
                    132001: f"la plantilla {PLANTILLA} no existe en idioma {IDIOMA} o aún no está aprobada",
                    132000: f"la plantilla {PLANTILLA} no tiene las 4 variables que envía el script",
                    131042: "Meta pide un método de pago"}
-        return f"{motivos.get(codigo, 'Meta rechazó el envío')}. Respuesta de Meta: {original}"
+        permanente = codigo in WHATSAPP_PERMANENTE
+        return f"{motivos.get(codigo, 'Meta rechazó el envío')}. Respuesta de Meta: {original}", permanente
     except OSError as error:
-        return f"no pude conectar con Meta ({error})"
+        return f"no pude conectar con Meta ({error})", False
 
 
 # --- Historial --------------------------------------------------------------
@@ -648,25 +742,42 @@ def encolar_whatsapp(estado, alertas, dominios):
 
 
 def enviar_cola_whatsapp(estado, equipos):
-    """Envía la cola. Lo que no salga queda para la próxima revisión."""
+    """Envía la cola. Un rechazo temporal se reintenta. Uno permanente no bloquea los siguientes."""
     ahora = dt.datetime.now()
     previo = estado.get("whatsapp") or {"dominios": 0, "alertas": [], "resumen": ahora.isoformat(), "fallo": ""}
     dominios, pendientes = previo.get("dominios", 0), list(previo.get("alertas", []))
     resumen, problema = previo.get("resumen", ahora.isoformat()), ""
     grupos = repartir(pendientes) or ([[]] if toca_resumen(resumen, ahora) else [])
     fallo = estado.get("fallo", "")
-    for grupo in grupos[:MAX_MENSAJES]:
+    enviados, saltados = 0, []
+    for grupo in grupos:
+        if enviados >= MAX_MENSAJES:
+            break
         # El mensaje que vale como resumen del día dice también cuántos dominios esperan a la IA
         # y, si sigue vigente, el fallo de la revisión. Así un silencio no parece una buena noticia.
         diario = toca_resumen(resumen, ahora)
         espera = len(estado.get("pendientes", [])) if diario else 0
-        problema = enviar_whatsapp(equipos, dominios, grupo, espera, fallo if diario or not grupo else "")
-        if problema:
+        problema, permanente = enviar_whatsapp(equipos, dominios, grupo, espera, fallo if diario or not grupo else "")
+        enviados += 1
+        if problema and not permanente:
             print(f"No salió el aviso por WhatsApp: {problema}.")
             break
+        if problema and permanente:
+            print(f"Meta rechazó este aviso de forma permanente: {problema}. "
+                  "No lo reintento y sigo con los siguientes.")
+            saltados.append(problema)
+            pendientes, dominios = pendientes[len(grupo):], 0
+            if diario:
+                resumen = ahora.isoformat()
+            problema = ""
+            continue
         pendientes, dominios = pendientes[len(grupo):], 0
         if diario:
             resumen = ahora.isoformat()
+        problema = ""
+    if saltados and not problema:
+        problema = f"Meta rechazó de forma permanente {len(saltados)} aviso(s)"
+        print(problema + ". El detalle quedó arriba; no se descartó en silencio.")
     estado["whatsapp"] = {"dominios": dominios, "alertas": pendientes, "resumen": resumen, "fallo": problema}
     return problema if problema != previo.get("fallo", "") else ""
 
@@ -784,13 +895,18 @@ def _revisar(usar_ia, repasar=False):
 
     try:
         red_vigilada()
+        avisar_adguard()
     except ValueError as error:
         print(error)
         if SOLO:
             avisar_inesperado(error)
         raise SystemExit(str(error))
 
-    conectados = buscar_equipos()
+    try:
+        conectados = buscar_equipos()
+    except OSError as error:
+        fallos.append(str(error))
+        conectados = {}
     for mac, ip in conectados.items():
         if mac not in estado["equipos"]:
             numero = len(estado["equipos"]) + 1
@@ -971,9 +1087,10 @@ def principal():
         aplicar_credenciales()
         if not all(os.environ.get(nombre) for nombre in WHATSAPP):
             sys.exit("Primero ejecuta: python vigilante.py --configurar-whatsapp")
-        problema = enviar_whatsapp(0, 0, [para_whatsapp(
+        problema, _ = enviar_whatsapp(0, 0, [para_whatsapp(
             "ESTO ES UNA PRUEBA. Dominio con riesgo alto: banco-falso.example (consultas: 3). Imita a un banco.")])
-        print(f"No salió: {problema}." if problema else "Meta aceptó el aviso. Comprueba que llegó a tu WhatsApp.")
+        print(f"No salió: {problema}." if problema else
+              "Meta aceptó el aviso. Eso no confirma que haya llegado: compruébalo en tu WhatsApp.")
     elif datos.programar:
         programar()
     elif datos.desprogramar:
