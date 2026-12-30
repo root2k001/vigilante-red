@@ -122,6 +122,18 @@ def anotar_historial(equipos, dominios, alertas, fallo, sin_evaluar=()):
                          [(dominio, fechas.get(dominio, ahora)) for dominio in sin_evaluar])
 
 
+def lineas_historial(total, incompletas, desde, filas, texto, espera=0, primera=""):
+    """El mismo texto que muestra --historial. El demo lo reutiliza con datos de ejemplo."""
+    lineas = [f"Revisiones desde {desde}: {total}, incompletas: {incompletas}."]
+    if espera:
+        lineas.append(f"Dominios sin evaluar por la IA: {espera}, el primero desde {primera}.")
+    extra = " Las 30 últimas:" if len(filas) > 30 else ""
+    lineas.append(f"Alertas{f' con «{texto}»' if texto else ''}: {len(filas)}.{extra}")
+    for fecha, alerta in filas[:30]:
+        lineas.append(f"  {fecha}  {alerta}")
+    return lineas
+
+
 def ver_historial(texto):
     if not rutas.HISTORIAL.exists():
         return print("Todavía no hay historial: empieza con la próxima revisión.")
@@ -134,9 +146,5 @@ def ver_historial(texto):
         hay_cola = base.execute("SELECT 1 FROM sqlite_master WHERE name = 'sin_evaluar'").fetchone()
         espera, primera = base.execute(
             "SELECT COUNT(*), MIN(fecha) FROM sin_evaluar").fetchone() if hay_cola else (0, "")
-    print(f"Revisiones desde {desde}: {total}, incompletas: {incompletas}.")
-    if espera:
-        print(f"Dominios sin evaluar por la IA: {espera}, el primero desde {primera}.")
-    print(f"Alertas{f' con «{texto}»' if texto else ''}: {len(filas)}." + (" Las 30 últimas:" if len(filas) > 30 else ""))
-    for fecha, alerta in filas[:30]:
-        print(f"  {fecha}  {alerta}")
+    for linea in lineas_historial(total, incompletas, desde, filas, texto, espera, primera or ""):
+        print(linea)

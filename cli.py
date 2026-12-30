@@ -40,13 +40,61 @@ def revisar(usar_ia, repasar=False):
         return _revisar(usar_ia, repasar)
 
 
+def incorporar_equipos(datos, conectados, alertas):
+    """Añade al inventario los equipos que aún no estaban. En la primera vez no alerta."""
+    # Si se retiraron todos, el inventario ya empezó: un equipo que vuelve avisa como nuevo.
+    primera_vez = not datos["equipos"] and datos.get("siguiente_numero", 1) == 1
+    for mac, ip in conectados.items():
+        if mac not in datos["equipos"]:
+            numero = estado.asegurar_siguiente_numero(datos)
+            datos["equipos"][mac] = {"numero": numero, "nombre": ""}
+            datos["siguiente_numero"] = numero + 1
+            if not primera_vez:
+                pista = ", MAC aleatoria, quizá un celular" if red.mac_aleatoria(mac) else ""
+                alertas.append(f"Equipo nuevo {numero} en {ip}{pista}")
+    return primera_vez
+
+
+def mostrar_equipos(conectados, datos):
+    """Lista en pantalla los equipos que respondieron. El demo usa el mismo formato."""
+    print(f"Equipos que respondieron: {len(conectados)}")
+    # En pantalla sale solo el inicio de la MAC (el fabricante); completa queda en estado.json.
+    for mac, ip in sorted(conectados.items(), key=lambda par: ipaddress.ip_address(par[1])):
+        equipo = datos["equipos"][mac]
+        print(f"  {equipo['numero']:>3}  {ip:<15}  {mac[:8]}:…  {equipo['nombre'] or '(sin nombre)'}")
+
+
+def incorporar_dominios(datos, vistos):
+    """Separa los dominios nuevos y, si ya hubo una primera lectura, los deja pendientes de la IA."""
+    conocidos = set(datos["dominios"])
+    nuevos = [d for d in vistos if d not in conocidos]
+    datos["dominios"] += nuevos
+    print(f"Dominios nuevos: {len(nuevos)}")
+    if datos["aprendio_dominios"]:
+        datos["pendientes"] += nuevos
+    elif vistos:
+        datos["aprendio_dominios"] = True
+        print("Primera lectura: se guardan como conocidos, sin revisarlos.")
+    return nuevos
+
+
+def mostrar_cierre(fallo, datos, alertas):
+    """Cierra la revisión en pantalla: incompleta, pendiente, repaso o sin alertas."""
+    if fallo:
+        print(f"REVISIÓN INCOMPLETA: {fallo}.")
+    if datos["pendientes"]:
+        print(f"PENDIENTE: {len(datos['pendientes'])} dominios sin evaluar por la IA.")
+    if datos.get("repaso"):
+        print(f"REPASO: {len(datos['repaso'])} dominios conocidos aún por revisar.")
+    if not fallo and not datos["pendientes"] and not datos.get("repaso") and not alertas:
+        print("Revisión completa, sin alertas.")
+
+
 def _revisar(usar_ia, repasar=False):
     datos, fallos = estado.cargar(), []
     # Si la revisión anterior se cortó después de guardar, esas alertas siguen pendientes de aviso.
     alertas = list(datos.get("avisos") or [])
     vistos, nuevos = {}, []
-    # Si se retiraron todos, el inventario ya empezó: un equipo que vuelve avisa como nuevo.
-    primera_vez = not datos["equipos"] and datos.get("siguiente_numero", 1) == 1
 
     try:
         red.red_vigilada()
@@ -62,19 +110,8 @@ def _revisar(usar_ia, repasar=False):
     except OSError as error:
         fallos.append(str(error))
         conectados = {}
-    for mac, ip in conectados.items():
-        if mac not in datos["equipos"]:
-            numero = estado.asegurar_siguiente_numero(datos)
-            datos["equipos"][mac] = {"numero": numero, "nombre": ""}
-            datos["siguiente_numero"] = numero + 1
-            if not primera_vez:
-                pista = ", MAC aleatoria, quizá un celular" if red.mac_aleatoria(mac) else ""
-                alertas.append(f"Equipo nuevo {numero} en {ip}{pista}")
-    print(f"Equipos que respondieron: {len(conectados)}")
-    # En pantalla sale solo el inicio de la MAC (el fabricante); completa queda en estado.json.
-    for mac, ip in sorted(conectados.items(), key=lambda par: ipaddress.ip_address(par[1])):
-        equipo = datos["equipos"][mac]
-        print(f"  {equipo['numero']:>3}  {ip:<15}  {mac[:8]}:…  {equipo['nombre'] or '(sin nombre)'}")
+    incorporar_equipos(datos, conectados, alertas)
+    mostrar_equipos(conectados, datos)
 
     if not conectados:
         datos["sin_equipos"] = datos.get("sin_equipos", 0) + 1
@@ -94,15 +131,7 @@ def _revisar(usar_ia, repasar=False):
                 datos["ultima_avance"] = ahora
             elif hace_horas(datos["ultima_avance"], configuracion.HORAS_SIN_AVANCE):
                 fallos.append("AdGuard Home lleva horas sin registrar consultas nuevas")
-            conocidos = set(datos["dominios"])
-            nuevos = [d for d in vistos if d not in conocidos]
-            datos["dominios"] += nuevos
-            print(f"Dominios nuevos: {len(nuevos)}")
-            if datos["aprendio_dominios"]:
-                datos["pendientes"] += nuevos
-            elif vistos:
-                datos["aprendio_dominios"] = True
-                print("Primera lectura: se guardan como conocidos, sin revisarlos.")
+            nuevos = incorporar_dominios(datos, vistos)
         except urllib.error.HTTPError as error:
             if error.code in (401, 403):
                 fallos.append("AdGuard Home no aceptó el usuario o la contraseña")
@@ -151,14 +180,7 @@ def _revisar(usar_ia, repasar=False):
         rutas.archivo_fallo_inesperado().unlink()
     except OSError:
         pass
-    if fallo:
-        print(f"REVISIÓN INCOMPLETA: {fallo}.")
-    if datos["pendientes"]:
-        print(f"PENDIENTE: {len(datos['pendientes'])} dominios sin evaluar por la IA.")
-    if datos.get("repaso"):
-        print(f"REPASO: {len(datos['repaso'])} dominios conocidos aún por revisar.")
-    if not fallo and not datos["pendientes"] and not datos.get("repaso") and not alertas:
-        print("Revisión completa, sin alertas.")
+    mostrar_cierre(fallo, datos, alertas)
     return bool(fallo)
 
 
@@ -212,6 +234,8 @@ def comprobar_opciones(datos):
         acciones.append("--programar")
     if datos.desprogramar:
         acciones.append("--desprogramar")
+    if datos.demo:
+        acciones.append("--demo")
     de_revision = []
     if datos.sin_ia:
         de_revision.append("--sin-ia")
@@ -275,12 +299,15 @@ def principal():
     opciones = argparse.ArgumentParser(
         description="Vigila los equipos y dominios de la red",
         epilog=("vigilante.py es la entrada. El resto está en módulos de esta carpeta: "
-                "configuración, red, AdGuard, IA, avisos, estado e historial, y esta línea de comandos. "
+                "configuración, red, AdGuard, IA, avisos, estado e historial, el modo demo y esta línea de comandos. "
                 "Los datos siguen junto a vigilante.py. "
                 "Códigos de salida: 0 si terminó bien; 1 si la revisión quedó incompleta o hubo un error; "
                 "2 si las opciones no se pueden usar juntas. "
-                "--sin-ia se puede combinar con --entrar. --repasar no se combina con --sin-ia."),
+                "--sin-ia se puede combinar con --entrar. --repasar no se combina con --sin-ia. "
+                "--demo muestra datos de ejemplo y no toca la red ni los archivos reales."),
         formatter_class=argparse.RawDescriptionHelpFormatter)
+    opciones.add_argument("--demo", action="store_true",
+                          help="mostrar una revisión con datos de ejemplo, sin red ni archivos reales")
     opciones.add_argument("--sin-ia", action="store_true", help="no usar la API de OpenAI")
     opciones.add_argument("--entrar", action="store_true", help="pedir usuario y contraseña de AdGuard Home")
     opciones.add_argument("--configurar", action="store_true", help="guardar las credenciales cifradas")
@@ -296,7 +323,10 @@ def principal():
     opciones.add_argument("--retirar", type=int, metavar="NUMERO", help="sacar un equipo del inventario")
     datos = opciones.parse_args()
     comprobar_opciones(datos)
-    if datos.nombrar:
+    if datos.demo:
+        import demo
+        demo.ejecutar()
+    elif datos.nombrar:
         nombrar(int(datos.nombrar[0]), datos.nombrar[1])
     elif datos.retirar is not None:
         retirar(datos.retirar)

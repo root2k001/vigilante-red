@@ -18,10 +18,15 @@ No puede cambiar nada: la base se abre en modo de solo lectura y no hay ninguna 
 
 ## Instalar
 
-Ejecuta antes el vigilante al menos una vez, para que exista el historial. Después:
+Ejecuta antes el vigilante al menos una vez, para que exista el historial. `--demo` no lo crea: solo muestra datos de ejemplo en pantalla. Después:
+
+Instala el SDK y prueba lo que vería el asistente:
 
 ```
 python -m pip install "mcp>=2.4,<3"
+```
+
+```
 python vigilante_mcp.py --probar
 ```
 

@@ -97,8 +97,12 @@ def iniciar_repaso(estado):
     print(f"Repaso: {len(estado['repaso'])} dominios conocidos en cola, sin mostrarlos por MCP.")
 
 
-def evaluar_con_ia(estado, vistos, alertas, fallos):
-    """Revisa un lote. Si la respuesta viene cortada, parte el lote. No bloquea la cola para siempre."""
+def evaluar_con_ia(estado, vistos, alertas, fallos, preguntar=None):
+    """Revisa un lote. Si la respuesta viene cortada, parte el lote. No bloquea la cola para siempre.
+
+    `preguntar` solo lo usa el demo, con una respuesta de ejemplo. La revisión real llama a Luna.
+    """
+    preguntar = preguntar or preguntar_a_luna
     pendientes = list(estado.get("pendientes") or [])
     repaso = list(estado.get("repaso") or [])
     if pendientes:
@@ -116,7 +120,7 @@ def evaluar_con_ia(estado, vistos, alertas, fallos):
             return [], list(grupo)
         llamadas["n"] += 1
         try:
-            return preguntar_a_luna(grupo), []
+            return preguntar(grupo), []
         except RespuestaCortada:
             if len(grupo) == 1:
                 return [], list(grupo)

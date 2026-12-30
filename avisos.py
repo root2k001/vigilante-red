@@ -12,11 +12,17 @@ import estado
 import rutas
 
 
+def mostrar_alertas(mensajes):
+    """Escribe las alertas en pantalla. El demo y la revisión real usan el mismo texto."""
+    for mensaje in mensajes:
+        print("ALERTA:", mensaje)
+
+
 def avisar(mensajes):
     ahora = dt.datetime.now().strftime("%Y-%m-%d %H:%M")
     with rutas.ALERTAS.open("a", encoding="utf-8") as archivo:
+        mostrar_alertas(mensajes)
         for mensaje in mensajes:
-            print("ALERTA:", mensaje)
             archivo.write(f"{ahora}  {mensaje}\n")
     if os.name != "nt" or not mensajes:
         return
