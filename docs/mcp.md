@@ -12,7 +12,7 @@
 | `buscar_alertas` | Alertas con su fecha, filtradas por texto y por días |
 | `dominios_sin_evaluar` | Dominios que la IA del vigilante no pudo revisar, por ejemplo por falta de créditos, y desde cuándo esperan |
 
-No puede cambiar nada: la base se abre en modo de solo lectura y no hay ninguna herramienta para escribir. Tampoco puede leer las credenciales, las MAC ni la lista completa de dominios visitados: solo los nuevos que esperan evaluación. `--repasar` no vuelca ahí los dominios ya conocidos.
+No puede cambiar nada: la base se abre en modo de solo lectura y no hay ninguna herramienta para escribir. Tampoco puede leer las credenciales, las MAC, las colas de WhatsApp o Telegram ni la lista completa de dominios visitados: solo los nuevos que esperan evaluación. `--repasar` no vuelca ahí los dominios ya conocidos.
 
 **Privacidad:** lo que el asistente consulta, como la IP local de un equipo, un dominio sospechoso o los dominios sin evaluar, llega a la empresa que lo ofrece.
 

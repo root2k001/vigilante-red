@@ -13,18 +13,20 @@ ADGUARD = os.environ.get("ADGUARD_URL", "http://127.0.0.1:3001")
 MODELO = os.environ.get("VIGILANTE_MODELO", "gpt-5.6-luna")
 OPENAI = "https://api.openai.com/v1/responses"
 META = "https://graph.facebook.com/v26.0"
+TELEGRAM_API = "https://api.telegram.org"
 PLANTILLA, IDIOMA = "aviso_vigilante_red", "es"   # la plantilla que Meta aprueba antes de poder enviar
-HORA_RESUMEN = 20   # hora del resumen diario por WhatsApp
+HORA_RESUMEN = 20   # hora del resumen diario por WhatsApp y por Telegram
 MAX_DETALLE = 700   # letras de detalle por mensaje: con el texto de la plantilla queda bajo las 1024 de Meta
 MAX_MENSAJES = 5    # mensajes por revisión; lo que no quepa sale en la siguiente
 WHATSAPP = ("WHATSAPP_TOKEN", "WHATSAPP_ID", "WHATSAPP_NUMERO")
+TELEGRAM = ("TELEGRAM_TOKEN", "TELEGRAM_CHAT_ID")
 MAX_DOMINIOS = 150   # dominios que se mandan a la IA por revisión
 MAX_PAGINAS = 40     # páginas de 500 registros que se leen de AdGuard
 MAX_EQUIPOS_RED = 1024   # tope de direcciones: una /22. Más grande tardaría demasiado en los pings
 HORAS_SIN_AVANCE = 3     # horas sin un registro nuevo de AdGuard antes de avisar
 MAX_LLAMADAS_IA = 6      # tope de llamadas a la IA por revisión, también al partir un lote
 MAX_CORTES_IA = 3        # veces seguidas que un lote cortado puede bloquear la cola
-SECRETOS_ENTORNO = ("OPENAI_API_KEY", "ADGUARD_USER", "ADGUARD_PASS", *WHATSAPP)
+SECRETOS_ENTORNO = ("OPENAI_API_KEY", "ADGUARD_USER", "ADGUARD_PASS", *WHATSAPP, "TELEGRAM_TOKEN")
 # Nombres de esta red o de uso interno: no salen de la PC hacia la IA.
 # .home.arpa ya entra por .arpa. .localhost, .localdomain e .intranet son el mismo caso.
 SUFIJOS_INTERNOS = (".arpa", ".local", ".lan", ".internal", ".home", ".corp",
@@ -113,6 +115,37 @@ def configurar_whatsapp():
     numero = pedir_digitos("Tu número de WhatsApp, con código de país: ", 8, 15)
     guardar_secretos(secretos_para_guardar() | dict(zip(WHATSAPP, (token, identificador, numero))))
     print("Guardado y cifrado. Todavía no envié nada. Pruébalo con: python vigilante.py --probar-whatsapp")
+
+
+def configurar_telegram():
+    """Pide el token a ciegas, lo valida, vincula el chat con un código y guarda cifrado."""
+    if os.name != "nt":
+        sys.exit("--configurar-telegram solo funciona en Windows. Usa variables de entorno.")
+    import telegram
+    print("El token no se ve al pegarlo: usa un solo clic derecho y Enter.")
+    print("Telegram es solo un canal de salida: el bot no acepta órdenes.")
+    token = getpass.getpass("Token del bot de Telegram: ").strip()
+    ok, usuario, problema = telegram.validar_token(token)
+    if not ok:
+        sys.exit(f"{problema} No guardé nada.")
+    print(f"El token es válido. El bot se llama @{usuario}.")
+    listo, offset, problema = telegram.preparar_lectura(token)
+    if not listo:
+        sys.exit(f"{problema} No guardé nada.")
+    codigo = telegram.codigo_vinculo()
+    print("Abre Telegram, busca ese bot y envíale exactamente este código:")
+    print(codigo)
+    print("No se lo reenvíes a nadie. Así no se vincula un chat ajeno que haya escrito al bot.")
+    input("Cuando lo hayas enviado, pulsa Enter.")
+    chat_id, nombre, problema = telegram.buscar_chat(codigo, token=token, offset=offset)
+    if not chat_id:
+        sys.exit(f"{problema} No guardé nada.")
+    print(f"El código llegó desde: {nombre} (chat {chat_id}).")
+    respuesta = input("¿Vincular este chat para los avisos? (s/n): ").strip().lower()
+    if respuesta not in ("s", "si", "sí"):
+        sys.exit("No vinculé ningún chat. No guardé nada.")
+    guardar_secretos(secretos_para_guardar() | {"TELEGRAM_TOKEN": token, "TELEGRAM_CHAT_ID": str(chat_id)})
+    print("Guardado y cifrado. Todavía no envié un aviso. Pruébalo con: python vigilante.py --probar-telegram")
 
 
 def configurar():

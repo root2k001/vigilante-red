@@ -27,20 +27,21 @@ La revisión de verdad pide Windows, AdGuard Home y, si se usa la IA, una clave 
 - **Privacidad:** a la IA solo van nombres de dominio. No van direcciones IP ni MAC, ni la hora de cada visita. Tampoco van nombres internos de la red, como `.internal`, `.home`, `.corp` o `.home.arpa`. Un nombre raro o con guion bajo sí se envía: esa rareza es la señal que se busca.
 - **Credenciales:** Windows las cifra para mi usuario (DPAPI). No están en el código ni quedan a la vista en un archivo.
 - **La IA no decide sola:** su respuesta tiene un formato fijo, y el script descarta cualquier dominio que ella mencione y que no se le haya enviado.
-- **Un fallo no parece una buena noticia:** si algo no se pudo revisar, dice «REVISIÓN INCOMPLETA» y el motivo. El resumen diario de WhatsApp también nombra el fallo vigente, para no decir «sin alertas» mientras AdGuard Home rechaza la contraseña. La primera versión decía «Sin alertas» aunque no hubiera podido leer, y lo corregí.
+- **Un fallo no parece una buena noticia:** si algo no se pudo revisar, dice «REVISIÓN INCOMPLETA» y el motivo. El resumen diario de WhatsApp y el de Telegram también nombran el fallo vigente, para no decir «sin alertas» mientras AdGuard Home rechaza la contraseña. La primera versión decía «Sin alertas» aunque no hubiera podido leer, y lo corregí.
 - **Gasto controlado:** cada dominio se revisa una sola vez, y la clave de la API es exclusiva del script, con permisos mínimos. Si la IA entrega una respuesta incompleta o rechazada, el lote se parte; no se queda atascado ni se paga lo mismo cada hora sin avanzar.
 - **Una sola escritura a la vez:** dos ejecuciones no pisan `estado.json`. El bloqueo lo suelta el sistema si el proceso muere. La segunda sale con un mensaje claro.
-- **Si se corta a mitad:** las alertas quedan en cola antes de avisar. No se pierden. Si el corte ocurre después de que Meta aceptó el mensaje y antes del segundo guardado, ese WhatsApp puede repetirse.
+- **Si se corta a mitad:** las alertas quedan en cola antes de avisar. No se pierden. Si el corte ocurre después de que Meta aceptó el mensaje y antes del segundo guardado, ese WhatsApp puede repetirse. En Telegram cada parte aceptada se anota al momento: el reintento no repite lo ya entregado.
+- **Dos canales de aviso, cada uno por su lado:** WhatsApp y Telegram se pueden usar solos o juntos. Cada uno tiene su cola. Un fallo en uno no impide, no retrasa y no duplica el otro.
 - **Cero dependencias en el núcleo:** pings, ARP, SQLite, el cifrado de Windows y las peticiones HTTP salen de la biblioteca estándar.
 
 ## Cómo funciona
 
-![Esquema: la PC busca equipos en la red, lee los dominios de AdGuard Home, consulta los nuevos con la IA y avisa en Windows y por WhatsApp, y guarda un historial que un asistente puede leer por MCP](docs/esquema.svg)
+![Esquema: la PC busca equipos en la red, lee los dominios de AdGuard Home, consulta los nuevos con la IA y avisa en Windows, por WhatsApp y por Telegram, y guarda un historial que un asistente puede leer por MCP](docs/esquema.svg)
 
 1. Hace ping a toda la red y lee la tabla ARP para saber qué equipos responden. Los compara con los que ya conoce.
 2. Lee el registro de AdGuard Home y separa los dominios que nunca había visto.
 3. Manda esos nombres a la IA, que devuelve los que parecen riesgosos y por qué.
-4. Si hay un equipo nuevo o un dominio sospechoso, avisa en Windows y, si lo activas, por WhatsApp. Cada revisión queda en un historial local.
+4. Si hay un equipo nuevo o un dominio sospechoso, avisa en Windows y, si lo activas, por WhatsApp, por Telegram o por los dos. Cada revisión queda en un historial local.
 
 ![Salida real de python vigilante.py --demo. Datos de ejemplo: IP 192.0.2.0/24, MAC de documentación y dominios .example. No es la red del autor.](docs/demo.png)
 
@@ -118,11 +119,32 @@ La primera lectura guarda los dominios como conocidos sin revisarlos. Con `--rep
 
 Los avisos por WhatsApp son opcionales y vienen apagados. Usan la API oficial de Meta: escriben cuando hay alertas y mandan un resumen al día, que también dice cuántos dominios siguen sin evaluar y si hay un fallo vigente. Cada alerta trae su detalle: la IP local del equipo nuevo, o el dominio sospechoso y el motivo. Ese texto pasa por Meta, pero nunca lleva una MAC. Ya envié un mensaje de prueba con el script y llegó a mi WhatsApp. Cómo configurarlos está en [docs/whatsapp.md](docs/whatsapp.md).
 
+Los avisos por Telegram también son opcionales y vienen apagados. Usan la Bot API oficial. Mandan el detalle completo de cada alerta, sin el recorte de WhatsApp, y también el resumen diario y los fallos de la revisión automática. Nunca llevan una MAC. Los chats con bots no tienen cifrado de extremo a extremo. Cómo crear el bot, vincularlo, probarlo y quitarlo está en [docs/telegram.md](docs/telegram.md).
+
+### Telegram, en corto
+
+1. En Telegram, abre **@BotFather**, envía `/newbot`, elige un nombre y un usuario que termine en `bot`, y copia el token. No lo pegues en ningún chat.
+2. Abre el chat de tu bot y pulsa Iniciar.
+3. En la PC:
+
+```
+python vigilante.py --configurar-telegram
+```
+
+Pide el token sin mostrarlo, comprueba que Telegram lo acepta y te da un código. Envía ese código al bot, vuelve a la PC y confirma el chat que aparece. Así no se vincula otra persona que haya escrito al bot.
+
+```
+python vigilante.py --probar-telegram
+python vigilante.py --quitar-telegram
+```
+
+`--quitar-telegram` borra el token, el chat y la cola de ese canal. WhatsApp no se toca. Si el token se filtra, genera uno nuevo en BotFather con `/token` y vuelve a configurar. También valen `TELEGRAM_TOKEN` y `TELEGRAM_CHAT_ID`; si están definidas, ganan sobre `secretos.dat`.
+
 Si la tarea programada (`--solo`) se encuentra un error que el script no esperaba, avisa una vez, deja el detalle en `ultima-revision.txt` y termina con un código distinto de 0. El mismo aviso no se repite cada hora. Ningún aviso lleva secretos ni una MAC completa.
 
 También avisa si en dos revisiones seguidas no responde ningún equipo, o si AdGuard Home lleva tres horas sin registrar consultas nuevas. Dos revisiones seguidas sin dominios nuevos no disparan esa alarma.
 
-Las credenciales de `secretos.dat` y las variables de entorno siguen la misma regla en la configuración, en las pruebas y en la revisión: gana la variable de entorno. Si `secretos.dat` existe y no se puede descifrar, el script no lo pisa.
+Las credenciales de `secretos.dat` y las variables de entorno siguen la misma regla en la configuración, en las pruebas y en la revisión: gana la variable de entorno. Eso vale también para `TELEGRAM_TOKEN` y `TELEGRAM_CHAT_ID`. Si `secretos.dat` existe y no se puede descifrar, el script no lo pisa.
 
 Con `--repasar`, la IA vuelve a mirar los dominios ya conocidos. Esa cola no se copia a `pendientes`, así que el asistente por MCP no ve la lista completa. Si repites `--repasar` mientras el anterior sigue, no se reinicia el gasto.
 
@@ -156,6 +178,7 @@ El vigilante sigue buscando equipos nuevos, guardando cada revisión y avisando.
 | `adguard.py` | URL, lectura del registro DNS y nombres internos |
 | `ia.py` | Consulta a Luna, lotes y `--repasar` |
 | `avisos.py` | `alertas.txt`, globo de Windows y WhatsApp |
+| `telegram.py` | Bot API, cola propia, partes de 4096 y vínculo del chat |
 | `estado.py` | Bloqueo, `estado.json` e historial |
 | `vigilante_mcp.py` | Servidor MCP de solo lectura, opcional |
 
@@ -202,6 +225,8 @@ El proceso completo, con los problemas que aparecieron, está en [docs/proceso.m
 - Que Meta acepte un WhatsApp no garantiza que llegue al teléfono. Los fallos de entrega posteriores no vuelven al script.
 - Un aviso que Meta rechaza de forma permanente no bloquea los siguientes. Un fallo temporal sí se reintenta. `--quitar-whatsapp` borra también la cola de alertas pendientes.
 - Si el proceso se corta después de enviar un WhatsApp y antes de guardar, ese mensaje puede salir otra vez. Las alertas no se pierden.
+- Telegram recibe el detalle de las alertas en texto plano. Un chat con un bot no es un chat secreto: no hay cifrado de extremo a extremo.
+- Un rechazo permanente de Telegram, como un token inválido, un chat inexistente o el bot bloqueado, se informa y no atasca el resto de la cola. `--quitar-telegram` borra también esa cola.
 - `--demo` no sustituye una revisión: no mira tu red y no deja historial.
 
 ## Qué aprendí

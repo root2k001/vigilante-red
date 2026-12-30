@@ -86,3 +86,5 @@ Mejoras en estudio, en este orden:
 
 1. **Detectar mejor.** Sumar las listas de amenazas de AdGuard Home, medir cuánto acierta la IA y avisar si quedan consultas sin leer.
 2. **Cubrir toda la casa** con un equipo siempre encendido.
+
+Telegram se sumó después como canal de avisos opcional, con cola propia y el detalle completo de cada alerta. WhatsApp sigue igual. Los pasos están en [telegram.md](telegram.md).

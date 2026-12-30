@@ -1,4 +1,4 @@
-"""Avisos en Windows, en alertas.txt y por WhatsApp."""
+"""Avisos en Windows, en alertas.txt y por WhatsApp. Telegram está en telegram.py."""
 import datetime as dt
 import json
 import os

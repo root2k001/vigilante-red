@@ -19,8 +19,15 @@ Escribe cuando hay alertas, con el detalle de cada una, y manda un resumen al d�
   python vigilante.py --probar-whatsapp       Envía un aviso de prueba
   python vigilante.py --quitar-whatsapp       Borra esos datos y los apaga
 
+Avisos por Telegram, con la Bot API oficial. También están apagados hasta configurarlos.
+Mandan el detalle completo de cada alerta, el resumen diario y los fallos de la revisión:
+  python vigilante.py --configurar-telegram   Pide el token, lo valida y vincula tu chat con un código
+  python vigilante.py --probar-telegram       Envía un aviso de prueba
+  python vigilante.py --quitar-telegram       Borra esos datos, la cola y los apaga
+
 Los secretos quedan en secretos.dat, cifrados por Windows para tu usuario. También se pueden
-dar como variables de entorno: OPENAI_API_KEY, ADGUARD_USER, ADGUARD_PASS.
+dar como variables de entorno: OPENAI_API_KEY, ADGUARD_USER, ADGUARD_PASS,
+WHATSAPP_TOKEN, WHATSAPP_ID, WHATSAPP_NUMERO, TELEGRAM_TOKEN, TELEGRAM_CHAT_ID.
 
 El programa está partido en módulos junto a este archivo. Los datos siguen en esta carpeta.
 --demo no lee ni escribe esos datos.
