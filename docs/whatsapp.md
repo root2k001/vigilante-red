@@ -3,6 +3,8 @@
 Son opcionales. El script escribe cuando hay alertas, con el detalle de cada una, y manda un resumen al día, desde las 20:00. Si la PC está apagada a esa hora, el resumen sale en la primera revisión posterior. Si la IA no pudo revisar algún dominio, el resumen dice cuántos siguen sin evaluar. Si hay un fallo vigente, por ejemplo AdGuard Home rechazando la contraseña, el resumen lo nombra y no dice solo «sin alertas nuevas». La plantilla sigue teniendo las mismas 4 variables.
 
 > Probado con el número de prueba de Meta: el primer mensaje de `--probar-whatsapp` llegó, y puede tardar un minuto o más. El detalle de las alertas está probado con un servidor simulado; falta verlo con una alerta real.
+>
+> Que Meta acepte el envío no significa que el mensaje se haya entregado. La API responde que lo aceptó y lo está procesando. La entrega, o un fallo posterior, llega por webhook, y este script no tiene webhook. Confírmalo en WhatsApp.
 
 ## Qué recibe Meta
 
@@ -47,11 +49,8 @@ El script envía siempre esas cuatro variables, en ese orden. Meta no acepta sal
 1. Crea una app en [Meta for Developers](https://developers.facebook.com/apps) con el caso de uso de WhatsApp.
 2. Agrega tu número como destinatario del número de prueba y envía el mensaje de muestra.
 3. Crea la plantilla y envíala a revisión.
-4. En la configuración del negocio, crea un usuario del sistema y dale acceso total a tres cosas:
-   - la app
-   - la cuenta de WhatsApp
-   - la **cuenta de mensajería** del mismo número, que Meta trata por separado
-5. Con ese usuario, genera un token solo con el permiso `whatsapp_business_messaging`. El de la página de pruebas es temporal.
+4. En la configuración del negocio, crea un usuario del sistema. Según la [guía de tokens de Meta](https://developers.facebook.com/documentation/business-messaging/whatsapp/access-tokens), un usuario empleado necesita acceso a la cuenta de WhatsApp **y** a la cuenta de mensajería; el acceso a una sola no alcanza. En Meta Business Suite hay que asignar las dos por separado. La misma guía pide control total de la app al asignar activos. Un usuario administrador, por defecto, ya ve esas cuentas.
+5. Con ese usuario, genera un token. Para **enviar** mensajes, Meta exige el permiso [`whatsapp_business_messaging`](https://developers.facebook.com/documentation/business-messaging/whatsapp/permissions). Esa misma página dice que `whatsapp_business_management` hace falta para metadatos, plantillas y números, y que `business_management` solo hace falta para acceder al portafolio por API. La [referencia de permisos](https://developers.facebook.com/docs/permissions/) lista `whatsapp_business_management` como dependencia de `whatsapp_business_messaging`. La [guía de inicio](https://developers.facebook.com/documentation/business-messaging/whatsapp/get-started/) pide los tres al generar el token de prueba: `business_management`, `whatsapp_business_messaging` y `whatsapp_business_management`. El script solo envía; no crea plantillas ni lee el portafolio. El token de la página de pruebas es temporal. Si eres desarrollador directo y solo usas datos de tu propio negocio, Meta indica que no hace falta App Review.
 6. Cuando la plantilla esté activa (también vale «calidad pendiente»), guarda los datos y prueba el envío:
 
 ```
@@ -65,13 +64,17 @@ Pide el token, el identificador del número de teléfono (Phone Number ID, no el
 python vigilante.py --quitar-whatsapp
 ```
 
+`--quitar-whatsapp` borra el token, el identificador y el número, y también vacía la cola de alertas que esperaban salir. Así, si vuelves a activar WhatsApp meses después, no se envían avisos viejos.
+
+Si Meta rechaza un aviso de forma permanente, por ejemplo porque un parámetro no es válido, el script lo dice, no lo reintenta y sigue con los siguientes. Un fallo temporal, como un corte de red, un límite de uso o un token vencido, se reintenta en la revisión siguiente. Nada de eso se descarta en silencio.
+
 ## Si Meta rechaza el envío
 
-El script muestra el motivo y la respuesta original de Meta. Que Meta acepte el envío no confirma que el mensaje haya llegado al teléfono: eso solo se ve en WhatsApp.
+El script muestra el motivo y la respuesta original de Meta. Que Meta acepte el envío no confirma que el mensaje haya llegado al teléfono: eso solo se ve en WhatsApp. Un `200` de la API significa que Meta aceptó la petición, no que el teléfono lo recibió.
 
 | Error | Qué revisar |
 |---|---|
-| 10 o 200 | El usuario del sistema necesita acceso a la cuenta de WhatsApp **y** a la de mensajería. El token necesita `whatsapp_business_messaging` |
+| 10 o 200 | El usuario del sistema necesita acceso a la cuenta de WhatsApp **y** a la de mensajería. El token necesita `whatsapp_business_messaging`; la referencia de Meta lista `whatsapp_business_management` como dependencia de ese permiso |
 | 190 | El token venció o no es válido |
 | 131030 | Tu número no está en la lista de destinatarios del número de prueba |
 | 132000 | La plantilla no tiene las cuatro variables |

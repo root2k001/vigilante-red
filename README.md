@@ -19,7 +19,7 @@ Quería saber qué equipos se conectan a mi red, a qué dominios va mi PC y ente
 
 ## Decisiones de diseño
 
-- **Privacidad:** a la IA solo van nombres de dominio. No van direcciones IP ni MAC, ni la hora de cada visita.
+- **Privacidad:** a la IA solo van nombres de dominio. No van direcciones IP ni MAC, ni la hora de cada visita. Tampoco van nombres internos de la red, como `.internal`, `.home`, `.corp` o `.home.arpa`. Un nombre raro o con guion bajo sí se envía: esa rareza es la señal que se busca.
 - **Credenciales:** Windows las cifra para mi usuario (DPAPI). No están en el código ni quedan a la vista en un archivo.
 - **La IA no decide sola:** su respuesta tiene un formato fijo, y el script descarta cualquier dominio que ella mencione y que no se le haya enviado.
 - **Un fallo no parece una buena noticia:** si algo no se pudo revisar, dice «REVISIÓN INCOMPLETA» y el motivo. El resumen diario de WhatsApp también nombra el fallo vigente, para no decir «sin alertas» mientras AdGuard Home rechaza la contraseña. La primera versión decía «Sin alertas» aunque no hubiera podido leer, y lo corregí.
@@ -43,7 +43,7 @@ Necesitas Windows, Python 3.11 o posterior (lo probé con 3.15) y [AdGuard Home]
 
 **Antes de descargarlo, revisa el DNS.** Para vigilar una sola PC basta con cambiar el DNS en esa PC. Para ver los dominios de toda la casa necesitas poder cambiar el DNS en tu router, y muchos proveedores de internet bloquean esa opción. Si es tu caso, pídeles que la habiliten o mira las alternativas en [docs/dns.md](docs/dns.md).
 
-Si tu red no es `192.168.18.0/24` o el panel de AdGuard Home no está en el puerto 3001, indícalo antes en `cmd` y abre una ventana nueva. `VIGILANTE_RED` tiene que ser una red IPv4 de como máximo una `/22`:
+Si tu red no es `192.168.18.0/24` o el panel de AdGuard Home no está en el puerto 3001, indícalo antes en `cmd` y abre una ventana nueva. `VIGILANTE_RED` tiene que ser una red IPv4 de como máximo una `/22`. También vale la IP de un equipo con su máscara, como `192.168.1.10/24`: el script usa esa red. IPv6 y un rango más grande se rechazan con un mensaje claro. Si `ADGUARD_URL` no es una URL válida, también lo dice. HTTP hacia otro equipo de la red avisa que las credenciales viajan sin cifrar, y sigue adelante porque en la LAN es un uso válido:
 
 ```
 setx VIGILANTE_RED "192.168.1.0/24"
@@ -108,6 +108,7 @@ El CI prueba Python 3.11 y 3.12 en Ubuntu y en Windows, incluida una prueba real
 - La IA ve solo el nombre del dominio, así que puede equivocarse. Que no señale nada no garantiza que todo esté bien.
 - Otro programa que corra con el mismo usuario de Windows podría descifrar las credenciales.
 - Que Meta acepte un WhatsApp no garantiza que llegue al teléfono. Los fallos de entrega posteriores no vuelven al script.
+- Un aviso que Meta rechaza de forma permanente no bloquea los siguientes. Un fallo temporal sí se reintenta. `--quitar-whatsapp` borra también la cola de alertas pendientes.
 - Si el proceso se corta después de enviar un WhatsApp y antes de guardar, ese mensaje puede salir otra vez. Las alertas no se pierden.
 
 ## Qué aprendí
