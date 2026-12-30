@@ -2,7 +2,7 @@
 
 Un monitor para la red de casa. Avisa cuando se conecta un equipo nuevo y le pide a un modelo de IA que revise los dominios que la PC visita por primera vez.
 
-El vigilante es un solo archivo de Python, sin dependencias externas, y se ejecuta en Windows. Un segundo archivo, opcional, deja consultar el historial desde un asistente de IA.
+El vigilante se ejecuta en Windows y no necesita dependencias externas. `vigilante.py` es la entrada; el resto está en módulos de la misma carpeta, uno por responsabilidad: configuración y credenciales, red, AdGuard Home, IA, avisos, estado e historial, y la línea de comandos. Un segundo programa, opcional, deja consultar el historial desde un asistente de IA. Los datos siguen junto a `vigilante.py`.
 
 ## El problema
 
@@ -56,9 +56,16 @@ Después:
 python vigilante.py --configurar      guarda las credenciales cifradas
 python vigilante.py --sin-ia          primera lectura, sin usar la API
 python vigilante.py --nombrar 1 "Router"
+python vigilante.py --retirar 1       saca ese equipo del inventario
 python vigilante.py                   revisión con IA
 python vigilante.py --programar       la repite cada hora con la sesión abierta
 ```
+
+`--retirar` usa el mismo bloqueo que la revisión. El número del equipo no se reutiliza, tampoco si retiras el último. Si ese equipo vuelve a conectarse, avisa como nuevo.
+
+`--sin-ia` se puede usar con `--entrar`. Las opciones que se contradicen, como `--configurar` con `--historial` o `--repasar` con `--sin-ia`, terminan con un mensaje claro.
+
+Una revisión completa termina con código 0. Si queda incompleta, o hay un error, el código es distinto de 0. Si las opciones no se pueden usar juntas, el código es 2.
 
 La primera lectura guarda los dominios como conocidos sin revisarlos. Con `--repasar`, la IA los revisa también.
 
@@ -89,7 +96,7 @@ El vigilante sigue buscando equipos nuevos, guardando cada revisión y avisando.
 - **Mientras tanto:** un asistente conectado por MCP puede leer esa lista y evaluarla. AdGuard Home sigue bloqueando lo que esté en sus filtros.
 - **Para recuperarlo:** agrega créditos en la [página de facturación de OpenAI](https://platform.openai.com/settings/organization/billing), o sube el límite de gasto si el aviso habla de un límite. La IA revisa sola lo atrasado, hasta 150 dominios por hora.
 
-Las pruebas automáticas usan datos inventados y no tocan la red. El núcleo no necesita paquetes extra. Para correr también las del servidor MCP:
+Las pruebas automáticas usan datos inventados y no tocan la red. El núcleo (`vigilante.py` y sus módulos) no necesita paquetes extra. Para correr también las del servidor MCP:
 
 ```
 python -m pip install -r requirements-dev.txt
