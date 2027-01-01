@@ -26,6 +26,7 @@ VARIABLES_ENTORNO = (
     "USERDOMAIN", "USERNAME",
     "VIGILANTE_AVISO", "VIGILANTE_MODELO", "VIGILANTE_RED",
     "WHATSAPP_ID", "WHATSAPP_NUMERO", "WHATSAPP_TOKEN",
+    "TELEGRAM_CHAT_ID", "TELEGRAM_TOKEN",
     "HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "NO_PROXY", "no_proxy",
 )
 for _nombre in VARIABLES_ENTORNO:
@@ -39,6 +40,7 @@ import estado
 import ia
 import red
 import rutas
+import telegram
 import vigilante as v
 
 # setUp parchea subprocess.run; estas copias sirven para lanzar procesos de verdad.
@@ -56,7 +58,7 @@ def correr_vigilante(comando, **opciones):
 
 ARCHIVOS = (
     "vigilante.py", "cli.py", "rutas.py", "configuracion.py", "red.py",
-    "adguard.py", "ia.py", "avisos.py", "estado.py", "demo.py",
+    "adguard.py", "ia.py", "avisos.py", "telegram.py", "estado.py", "demo.py",
 )
 
 
@@ -983,6 +985,8 @@ class ModoDemo(unittest.TestCase):
             "WHATSAPP_TOKEN": "t" * 50,
             "WHATSAPP_ID": "1234567890",
             "WHATSAPP_NUMERO": "51999999999",
+            "TELEGRAM_TOKEN": "123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw",
+            "TELEGRAM_CHAT_ID": "424242",
             "VIGILANTE_RED": "192.168.18.0/24",
             "ADGUARD_URL": "http://127.0.0.1:3001",
         })
@@ -1087,6 +1091,405 @@ class ModoDemo(unittest.TestCase):
         self.assertIn("Equipo 1: Router", texto)
         self.assertIn("00:00:5e:", texto)
         self.assertNotIn("192.168.", texto)
+
+
+TOKEN_PRUEBA = "123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw"
+CHAT_PRUEBA = "424242"
+
+
+class CanalTelegram(unittest.TestCase):
+    def setUp(self):
+        carpeta = tempfile.TemporaryDirectory()
+        self.addCleanup(carpeta.cleanup)
+        self.carpeta = Path(carpeta.name)
+        self.alertas = self.carpeta / "alertas.txt"
+        entorno = mock.patch.dict(os.environ)
+        entorno.start()
+        self.addCleanup(entorno.stop)
+        for nombre in VARIABLES_ENTORNO:
+            os.environ.pop(nombre, None)
+        os.environ.update({"ADGUARD_USER": "u", "ADGUARD_PASS": "p", "OPENAI_API_KEY": "k"})
+        for parche in (mock.patch.object(rutas, "ESTADO", self.carpeta / "estado.json"),
+                       mock.patch.object(rutas, "ALERTAS", self.alertas),
+                       mock.patch.object(rutas, "HISTORIAL", self.carpeta / "historial.db"),
+                       mock.patch.object(rutas, "SECRETOS", self.carpeta / "secretos.dat"),
+                       mock.patch.object(rutas, "CARPETA", self.carpeta),
+                       mock.patch.object(configuracion, "RED", "192.168.18.0/24"),
+                       mock.patch.object(configuracion, "ADGUARD", "http://127.0.0.1:3001"),
+                       mock.patch("subprocess.run"),
+                       mock.patch.object(telegram.time, "sleep")):
+            parche.start()
+            self.addCleanup(parche.stop)
+
+    def activar_telegram(self):
+        os.environ["TELEGRAM_TOKEN"] = TOKEN_PRUEBA
+        os.environ["TELEGRAM_CHAT_ID"] = CHAT_PRUEBA
+
+    def activar_whatsapp(self):
+        os.environ.update(WHATSAPP_TOKEN="t" * 50, WHATSAPP_ID="1234567890", WHATSAPP_NUMERO="51999999999")
+
+    def revisar(self, equipos=ROUTER, dominios=(), luna=None):
+        pantalla = io.StringIO()
+        leer = mock.Mock(return_value=(dict.fromkeys(dominios, 1), "x"))
+        with mock.patch.object(red, "buscar_equipos", return_value=equipos), \
+             mock.patch.object(adguard, "leer_dominios", leer), \
+             mock.patch.object(ia, "preguntar_a_luna", mock.Mock(return_value=[], side_effect=luna)), \
+             contextlib.redirect_stdout(pantalla):
+            cli.revisar(True)
+        return pantalla.getvalue()
+
+    def respuesta(self, datos):
+        abierto = mock.MagicMock()
+        abierto.__enter__.return_value = io.BytesIO(json.dumps(datos).encode())
+        abierto.__exit__.return_value = False
+        return abierto
+
+    def test_apagado_no_cambia_el_estado_ni_llama_a_telegram(self):
+        with mock.patch.object(telegram, "enviar_cola") as enviar:
+            self.revisar()
+            self.revisar(ROUTER | CELULAR)
+        enviar.assert_not_called()
+        datos = json.loads(rutas.ESTADO.read_text(encoding="utf-8"))
+        self.assertNotIn("telegram", datos)
+        self.assertIn("Equipo nuevo 2", self.alertas.read_text(encoding="utf-8"))
+
+    def test_solo_telegram_envia_el_detalle_completo(self):
+        alerta = "Dominio con riesgo alto: banc0.xyz (consultas: 3). " + ("Imita a un banco. " * 30)
+        enviados = []
+
+        def enviar(texto, *resto, **kwargs):
+            enviados.append(texto)
+            return True, "", False, 0
+
+        self.revisar(dominios=["a.com"])
+        self.activar_telegram()
+        with mock.patch.object(telegram, "enviar_parte", side_effect=enviar), \
+             mock.patch.object(avisos, "enviar_whatsapp") as whatsapp:
+            salida = self.revisar(dominios=["a.com", "banc0.xyz"],
+                                  luna=lambda lote: [{"dominio": "banc0.xyz", "riesgo": "alto",
+                                                      "motivo": alerta.split(". ", 1)[1]}])
+        whatsapp.assert_not_called()
+        self.assertTrue(enviados)
+        junto = "\n".join(enviados)
+        self.assertIn("banc0.xyz", junto)
+        self.assertIn("Imita a un banco.", junto)
+        self.assertGreater(len(alerta), 340)
+        self.assertNotIn("[.]", junto)
+        self.assertIn("ALERTA:", salida)
+
+    def test_los_dos_canales_funcionan_juntos(self):
+        self.activar_telegram()
+        self.activar_whatsapp()
+        self.revisar()
+        with mock.patch.object(avisos, "enviar_whatsapp", return_value=("", False)) as whatsapp, \
+             mock.patch.object(telegram, "enviar_parte", return_value=(True, "", False, 0)) as tg:
+            self.revisar(ROUTER | CELULAR)
+        whatsapp.assert_called()
+        tg.assert_called()
+        self.assertIn("Equipo nuevo 2", tg.call_args.args[0])
+
+    def test_si_whatsapp_falla_telegram_igual_sale_y_no_se_repite(self):
+        self.activar_telegram()
+        self.activar_whatsapp()
+        self.revisar()
+        telegram_enviados = []
+
+        def tg(texto, *resto, **kwargs):
+            telegram_enviados.append(texto)
+            return True, "", False, 0
+
+        with mock.patch.object(avisos, "enviar_whatsapp", return_value=("sin red", False)), \
+             mock.patch.object(telegram, "enviar_parte", side_effect=tg), \
+             contextlib.redirect_stdout(io.StringIO()):
+            self.revisar(ROUTER | CELULAR)
+        self.assertEqual(len(telegram_enviados), 1)
+        datos = json.loads(rutas.ESTADO.read_text(encoding="utf-8"))
+        self.assertTrue(datos["whatsapp"]["alertas"])
+        self.assertEqual(datos["telegram"]["alertas"], [])
+        telegram_enviados.clear()
+        with mock.patch.object(avisos, "enviar_whatsapp", return_value=("", False)) as whatsapp, \
+             mock.patch.object(telegram, "enviar_parte", side_effect=tg):
+            self.revisar(ROUTER | CELULAR)
+        whatsapp.assert_called()
+        self.assertEqual(telegram_enviados, [])
+
+    def test_si_telegram_falla_whatsapp_igual_sale_y_no_se_repite(self):
+        self.activar_telegram()
+        self.activar_whatsapp()
+        self.revisar()
+        whatsapp_enviados = []
+
+        def wa(equipos, dominios, alertas, *resto):
+            whatsapp_enviados.append(list(alertas))
+            return "", False
+
+        with mock.patch.object(avisos, "enviar_whatsapp", side_effect=wa), \
+             mock.patch.object(telegram, "enviar_parte", return_value=(False, "sin red", False, 0)):
+            self.revisar(ROUTER | CELULAR)
+        self.assertEqual(len(whatsapp_enviados), 1)
+        datos = json.loads(rutas.ESTADO.read_text(encoding="utf-8"))
+        self.assertEqual(datos["whatsapp"]["alertas"], [])
+        self.assertTrue(datos["telegram"]["alertas"] or datos["telegram"].get("en_curso"))
+        whatsapp_enviados.clear()
+        with mock.patch.object(avisos, "enviar_whatsapp", side_effect=wa), \
+             mock.patch.object(telegram, "enviar_parte", return_value=(True, "", False, 0)) as tg:
+            self.revisar(ROUTER | CELULAR)
+        tg.assert_called()
+        self.assertEqual(whatsapp_enviados, [])
+
+    def test_parte_textos_largos_con_emojis_sin_perder_contenido(self):
+        familia = "👨‍👩‍👧‍👦"
+        texto = ("alerta 😀 " + familia) * 400
+        self.assertGreater(telegram.largo(texto), 4096)
+        partes = telegram.partir(texto)
+        self.assertGreater(len(partes), 1)
+        self.assertTrue(all(telegram.largo(parte) <= 4096 for parte in partes))
+        reconstruido = "".join(parte.split("\n", 1)[1] for parte in partes)
+        self.assertEqual(reconstruido, texto)
+        self.assertEqual(partes[0][:3], "(1/")
+        self.assertTrue(all(familia in parte or "😀" in parte or "alerta" in parte for parte in partes))
+        for parte in partes:
+            cuerpo = parte.split("\n", 1)[1]
+            self.assertFalse(cuerpo.startswith("\u200d"))
+            self.assertFalse(cuerpo.endswith("\u200d"))
+
+    def test_reintento_parcial_no_repite_las_partes_ya_entregadas(self):
+        self.activar_telegram()
+        datos = {"pendientes": [], "fallo": ""}
+        largo = "x" * 5000
+        enviados = []
+
+        def primera(texto, *resto, **kwargs):
+            enviados.append(texto)
+            if len(enviados) == 1:
+                return True, "", False, 0
+            return False, "sin red", False, 0
+
+        with mock.patch.object(telegram, "enviar_parte", side_effect=primera), \
+             contextlib.redirect_stdout(io.StringIO()):
+            telegram.avisar_por_telegram(datos, 1, 0, [largo])
+        self.assertGreaterEqual(len(enviados), 2)
+        primera_parte = enviados[0]
+        self.assertEqual(datos["telegram"]["en_curso"]["siguiente"], 1)
+        enviados.clear()
+
+        def segunda(texto, *resto, **kwargs):
+            enviados.append(texto)
+            return True, "", False, 0
+
+        with mock.patch.object(telegram, "enviar_parte", side_effect=segunda):
+            telegram.enviar_cola(datos, 1)
+        self.assertTrue(enviados)
+        self.assertNotIn(primera_parte, enviados)
+        self.assertIsNone(datos["telegram"]["en_curso"])
+        self.assertEqual(datos["telegram"]["alertas"], [])
+
+    def test_respeta_retry_after_del_429(self):
+        self.activar_telegram()
+        llamadas = {"n": 0}
+
+        def urlopen(pedido, timeout=30):
+            llamadas["n"] += 1
+            if llamadas["n"] == 1:
+                raise urllib.error.HTTPError(
+                    pedido.full_url, 429, "Too Many", None,
+                    io.BytesIO(b'{"ok":false,"error_code":429,"description":"Too Many Requests: retry after 7",'
+                               b'"parameters":{"retry_after":7}}'))
+            return self.respuesta({"ok": True, "result": {"message_id": 1}})
+
+        with mock.patch.object(telegram.urllib.request, "urlopen", side_effect=urlopen):
+            ok, problema, permanente, espera = telegram.enviar_parte("hola")
+        self.assertFalse(ok)
+        self.assertEqual(espera, 7)
+        self.assertFalse(permanente)
+        self.assertNotIn(TOKEN_PRUEBA, problema)
+        llamadas["n"] = 0
+        datos = {"pendientes": [], "fallo": ""}
+        with mock.patch.object(telegram.urllib.request, "urlopen", side_effect=urlopen):
+            telegram.avisar_por_telegram(datos, 1, 0, ["Equipo nuevo 2 en 192.168.18.9"])
+        telegram.time.sleep.assert_called_with(7)
+        self.assertEqual(datos["telegram"]["alertas"], [])
+
+    def test_un_rechazo_permanente_no_atasca_la_cola(self):
+        self.activar_telegram()
+        datos = {"pendientes": [], "fallo": ""}
+        enviados = []
+
+        def enviar(texto, *resto, **kwargs):
+            enviados.append(texto)
+            if "primera" in texto:
+                return False, "el token no es válido", True, 0
+            return True, "", False, 0
+
+        pantalla = io.StringIO()
+        with mock.patch.object(telegram, "enviar_parte", side_effect=enviar), \
+             contextlib.redirect_stdout(pantalla):
+            telegram.encolar(datos, ["primera alerta"], 0)
+            telegram.encolar(datos, ["segunda alerta"], 0)
+            # Las dos alertas caben en un solo mensaje: se fuerza el rechazo y se comprueba que no queda atascada.
+            telegram.enviar_cola(datos, 1)
+        self.assertIn("permanente", pantalla.getvalue())
+        self.assertEqual(datos["telegram"]["alertas"], [])
+        self.assertIsNone(datos["telegram"]["en_curso"])
+
+        def http_401(*a, **k):
+            raise urllib.error.HTTPError(
+                "https://api.telegram.org/bot" + TOKEN_PRUEBA + "/sendMessage", 401, "", None,
+                io.BytesIO(b'{"ok":false,"error_code":401,"description":"Unauthorized"}'))
+
+        with mock.patch.object(telegram.urllib.request, "urlopen", side_effect=http_401):
+            ok, problema, permanente, _ = telegram.enviar_parte("hola")
+        self.assertFalse(ok)
+        self.assertTrue(permanente)
+        self.assertIn("token", problema)
+        self.assertNotIn(TOKEN_PRUEBA, problema)
+
+        def http_403(*a, **k):
+            raise urllib.error.HTTPError(
+                "", 403, "", None,
+                io.BytesIO(b'{"ok":false,"error_code":403,"description":"Forbidden: bot was blocked by the user"}'))
+
+        with mock.patch.object(telegram.urllib.request, "urlopen", side_effect=http_403):
+            ok, problema, permanente, _ = telegram.enviar_parte("hola")
+        self.assertTrue(permanente)
+        self.assertIn("bloqueado", problema)
+
+        def http_chat(*a, **k):
+            raise urllib.error.HTTPError(
+                "", 400, "", None,
+                io.BytesIO(b'{"ok":false,"error_code":400,"description":"Bad Request: chat not found"}'))
+
+        with mock.patch.object(telegram.urllib.request, "urlopen", side_effect=http_chat):
+            ok, problema, permanente, _ = telegram.enviar_parte("hola")
+        self.assertTrue(permanente)
+        self.assertIn("chat", problema)
+
+    def test_vincula_solo_el_chat_que_envio_el_codigo(self):
+        codigo = "ABC123"
+        lecturas = [
+            {"ok": True, "result": {"url": ""}},
+            {"ok": True, "result": []},
+            {"ok": True, "result": [
+                {"update_id": 10, "message": {"text": "/start", "chat": {"id": 111, "first_name": "Desconocido"}}},
+                {"update_id": 11, "message": {"text": codigo, "chat": {"id": 424242, "first_name": "Ana"}}},
+            ]},
+        ]
+
+        def urlopen(pedido, timeout=30):
+            return self.respuesta(lecturas.pop(0))
+
+        with mock.patch.object(telegram.urllib.request, "urlopen", side_effect=urlopen):
+            chat_id, nombre, problema = telegram.buscar_chat(codigo, token=TOKEN_PRUEBA, intentos=1, pausa=0)
+        self.assertEqual(chat_id, "424242")
+        self.assertIn("Ana", nombre)
+        self.assertEqual(problema, "")
+        self.assertNotEqual(chat_id, "111")
+
+    def test_el_token_no_aparece_en_salidas_ni_archivos(self):
+        self.activar_telegram()
+        self.revisar()
+
+        def urlopen(pedido, timeout=30):
+            raise OSError(f"falló {pedido.full_url}")
+
+        pantalla = io.StringIO()
+        with mock.patch.object(telegram.urllib.request, "urlopen", side_effect=urlopen), \
+             contextlib.redirect_stdout(pantalla), contextlib.redirect_stderr(pantalla):
+            self.revisar(ROUTER | CELULAR)
+        texto = pantalla.getvalue()
+        self.assertNotIn(TOKEN_PRUEBA, texto)
+        self.assertNotIn(TOKEN_PRUEBA, self.alertas.read_text(encoding="utf-8") if self.alertas.exists() else "")
+        estado_txt = rutas.ESTADO.read_text(encoding="utf-8")
+        self.assertNotIn(TOKEN_PRUEBA, estado_txt)
+        if rutas.HISTORIAL.exists():
+            self.assertNotIn(TOKEN_PRUEBA.encode(), rutas.HISTORIAL.read_bytes())
+        oculto = telegram.ocultar_token(f"https://api.telegram.org/bot{TOKEN_PRUEBA}/sendMessage")
+        self.assertNotIn(TOKEN_PRUEBA, oculto)
+        inesperado = avisos.sin_secretos(f"Error {TOKEN_PRUEBA}")
+        self.assertNotIn(TOKEN_PRUEBA, inesperado)
+
+    def test_telegram_no_lleva_mac(self):
+        texto = telegram.para_telegram("Equipo nuevo 2 en 192.168.18.9 aa:bb:cc:dd:ee:ff")
+        self.assertNotIn("aa:bb:cc:dd:ee:ff", texto)
+        self.assertIn("192.168.18.9", texto)
+        compuesto = telegram.componer(2, 0, ["Equipo nuevo 2 en 192.168.18.9 aa:bb:cc:dd:ee:ff"])
+        self.assertNotIn("aa:bb:cc:dd:ee:ff", compuesto)
+
+    def test_un_estado_antiguo_sigue_funcionando_al_activar_telegram(self):
+        rutas.ESTADO.write_text(json.dumps({
+            "equipos": {"aa:bb:cc:00:00:01": {"numero": 1, "nombre": "Router"}},
+            "dominios": ["a.com"], "pendientes": [], "ultima": "x",
+            "aprendio_dominios": True, "siguiente_numero": 2,
+            "whatsapp": {"dominios": 0, "alertas": [], "resumen": "2026-01-02T20:00", "fallo": ""},
+        }), encoding="utf-8")
+        self.activar_telegram()
+        with mock.patch.object(telegram, "enviar_parte", return_value=(True, "", False, 0)):
+            salida = self.revisar(ROUTER | CELULAR, dominios=["a.com"])
+        self.assertIn("Equipo nuevo 2", salida)
+        datos = json.loads(rutas.ESTADO.read_text(encoding="utf-8"))
+        self.assertEqual(datos["equipos"]["aa:bb:cc:00:00:01"]["nombre"], "Router")
+        self.assertIn("a.com", datos["dominios"])
+        self.assertIn("telegram", datos)
+        self.assertEqual(datos["whatsapp"]["alertas"], [])
+
+    def test_el_fallo_automatico_y_el_resumen_salen_por_telegram(self):
+        self.activar_telegram()
+        ayer = (dt.datetime.now() - dt.timedelta(days=1)).isoformat()
+        datos = {"pendientes": ["b.com"], "fallo": "AdGuard Home no aceptó el usuario o la contraseña",
+                 "telegram": {"dominios": 0, "alertas": [], "resumen": ayer, "fallo": "", "en_curso": None}}
+        enviados = []
+
+        def enviar(texto, *resto, **kwargs):
+            enviados.append(texto)
+            return True, "", False, 0
+
+        with mock.patch.object(telegram, "enviar_parte", side_effect=enviar):
+            telegram.enviar_cola(datos, 3)
+        self.assertEqual(len(enviados), 1)
+        self.assertIn("sin evaluar", enviados[0])
+        self.assertIn("Revisión incompleta", enviados[0])
+        self.assertNotIn("sin alertas nuevas", enviados[0])
+
+    def test_quitar_telegram_borra_tambien_la_cola(self):
+        rutas.ESTADO.write_text(json.dumps({
+            "equipos": {}, "dominios": [], "pendientes": [], "ultima": "",
+            "aprendio_dominios": False,
+            "telegram": {"dominios": 1, "alertas": ["Equipo nuevo 2"], "resumen": "2026-01-02T20:00",
+                         "fallo": "sin red", "en_curso": None},
+            "whatsapp": {"dominios": 0, "alertas": ["queda"], "resumen": "2026-01-02T20:00", "fallo": ""},
+        }), encoding="utf-8")
+        with mock.patch.object(configuracion, "secretos_para_guardar", return_value={
+                "TELEGRAM_TOKEN": TOKEN_PRUEBA, "TELEGRAM_CHAT_ID": CHAT_PRUEBA, "WHATSAPP_TOKEN": "t",
+                "ADGUARD_USER": "u"}), \
+             mock.patch.object(configuracion, "guardar_secretos") as guardar, \
+             contextlib.redirect_stdout(io.StringIO()) as pantalla:
+            telegram.quitar()
+        guardar.assert_called_once_with({"WHATSAPP_TOKEN": "t", "ADGUARD_USER": "u"})
+        datos = json.loads(rutas.ESTADO.read_text(encoding="utf-8"))
+        self.assertEqual(datos["telegram"]["alertas"], [])
+        self.assertEqual(datos["whatsapp"]["alertas"], ["queda"])
+        self.assertIn("También borré 1 aviso", pantalla.getvalue())
+        self.assertNotIn(TOKEN_PRUEBA, pantalla.getvalue())
+
+    def test_opciones_de_telegram_se_contradicen_con_las_demas(self):
+        programa = Path(tempfile.mkdtemp())
+        otro = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: shutil.rmtree(programa, ignore_errors=True))
+        self.addCleanup(lambda: shutil.rmtree(otro, ignore_errors=True))
+        copiar_programa(programa)
+        entorno = {k: val for k, val in os.environ.items() if k not in VARIABLES_ENTORNO}
+        hecho = correr_vigilante([sys.executable, str(programa / "vigilante.py"),
+                                  "--configurar-telegram", "--probar-whatsapp"],
+                                 cwd=otro, env=entorno, timeout=10)
+        self.assertEqual(hecho.returncode, 2)
+        self.assertIn("una sola acción", hecho.stdout + hecho.stderr)
+
+    def test_configurar_telegram_en_linux_pide_windows_o_entorno(self):
+        if os.name == "nt":
+            self.skipTest("en Windows --configurar-telegram sí puede guardar")
+        with self.assertRaises(SystemExit) as error:
+            configuracion.configurar_telegram()
+        self.assertIn("Windows", str(error.exception))
 
 
 if __name__ == "__main__":

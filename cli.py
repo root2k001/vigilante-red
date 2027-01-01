@@ -18,6 +18,7 @@ import estado
 import ia
 import red
 import rutas
+import telegram
 
 SOLO = "--solo" in sys.argv   # así lo llama la tarea programada, sin ventana
 
@@ -161,15 +162,35 @@ def _revisar(usar_ia, repasar=False):
             alertas.append(aviso)
     datos["fallo"] = fallo
     datos["fallo_inesperado"] = ""
-    if all(os.environ.get(nombre) for nombre in configuracion.WHATSAPP):
+    whatsapp_activo = all(os.environ.get(nombre) for nombre in configuracion.WHATSAPP)
+    telegram_activo = telegram.activo()
+    if whatsapp_activo:
         avisos.encolar_whatsapp(datos, alertas, len(nuevos))
+    if telegram_activo:
+        telegram.encolar(datos, alertas, len(nuevos))
     # Primero se guarda la cola: si el proceso se corta, las alertas no se pierden.
     datos["avisos"] = alertas
     estado.guardar(datos)
-    if all(os.environ.get(nombre) for nombre in configuracion.WHATSAPP):
-        problema = avisos.enviar_cola_whatsapp(datos, len(conectados))
+    # Cada canal envía por su cuenta: un fallo o una cola pendiente en uno no salta al otro.
+    if whatsapp_activo:
+        try:
+            problema = avisos.enviar_cola_whatsapp(datos, len(conectados))
+        except Exception as error:
+            problema = avisos.sin_secretos(f"no pude enviar por WhatsApp ({error})")
+            print(f"No salió el aviso por WhatsApp: {problema}.")
         if problema and SOLO:
             extra = f"No salió el aviso por WhatsApp: {problema}."
+            if extra not in alertas:
+                alertas.append(extra)
+                datos["avisos"] = alertas
+    if telegram_activo:
+        try:
+            problema = telegram.enviar_cola(datos, len(conectados))
+        except Exception as error:
+            problema = telegram.ocultar_token(f"no pude enviar por Telegram ({error})")
+            print(f"No salió el aviso por Telegram: {problema}.")
+        if problema and SOLO:
+            extra = f"No salió el aviso por Telegram: {telegram.ocultar_token(problema)}."
             if extra not in alertas:
                 alertas.append(extra)
                 datos["avisos"] = alertas
@@ -230,6 +251,12 @@ def comprobar_opciones(datos):
         acciones.append("--quitar-whatsapp")
     if datos.probar_whatsapp:
         acciones.append("--probar-whatsapp")
+    if datos.configurar_telegram:
+        acciones.append("--configurar-telegram")
+    if datos.quitar_telegram:
+        acciones.append("--quitar-telegram")
+    if datos.probar_telegram:
+        acciones.append("--probar-telegram")
     if datos.programar:
         acciones.append("--programar")
     if datos.desprogramar:
@@ -299,7 +326,7 @@ def principal():
     opciones = argparse.ArgumentParser(
         description="Vigila los equipos y dominios de la red",
         epilog=("vigilante.py es la entrada. El resto está en módulos de esta carpeta: "
-                "configuración, red, AdGuard, IA, avisos, estado e historial, el modo demo y esta línea de comandos. "
+                "configuración, red, AdGuard, IA, avisos, Telegram, estado e historial, el modo demo y esta línea de comandos. "
                 "Los datos siguen junto a vigilante.py. "
                 "Códigos de salida: 0 si terminó bien; 1 si la revisión quedó incompleta o hubo un error; "
                 "2 si las opciones no se pueden usar juntas. "
@@ -318,6 +345,9 @@ def principal():
     opciones.add_argument("--configurar-whatsapp", action="store_true", help="guardar los datos de WhatsApp cifrados")
     opciones.add_argument("--probar-whatsapp", action="store_true", help="enviar un aviso de prueba")
     opciones.add_argument("--quitar-whatsapp", action="store_true", help="apagar los avisos por WhatsApp")
+    opciones.add_argument("--configurar-telegram", action="store_true", help="guardar los datos de Telegram cifrados")
+    opciones.add_argument("--probar-telegram", action="store_true", help="enviar un aviso de prueba por Telegram")
+    opciones.add_argument("--quitar-telegram", action="store_true", help="apagar los avisos por Telegram")
     opciones.add_argument("--solo", action="store_true", help=argparse.SUPPRESS)
     opciones.add_argument("--nombrar", nargs=2, metavar=("NUMERO", "NOMBRE"), help="poner nombre a un equipo")
     opciones.add_argument("--retirar", type=int, metavar="NUMERO", help="sacar un equipo del inventario")
@@ -346,6 +376,23 @@ def principal():
             "ESTO ES UNA PRUEBA. Dominio con riesgo alto: banco-falso.example (consultas: 3). Imita a un banco.")])
         print(f"No salió: {problema}." if problema else
               "Meta aceptó el aviso. Eso no confirma que haya llegado: compruébalo en tu WhatsApp.")
+    elif datos.configurar_telegram:
+        configuracion.configurar_telegram()
+    elif datos.quitar_telegram:
+        telegram.quitar()
+    elif datos.probar_telegram:
+        configuracion.aplicar_credenciales()
+        if not telegram.activo():
+            sys.exit("Primero ejecuta: python vigilante.py --configurar-telegram")
+        partes = telegram.partir(telegram.para_telegram(
+            "ESTO ES UNA PRUEBA. Dominio con riesgo alto: banco-falso.example (consultas: 3). Imita a un banco."))
+        problema = ""
+        for parte in partes:
+            ok, problema, _, _ = telegram.enviar_parte(parte)
+            if not ok:
+                break
+        print(f"No salió: {telegram.ocultar_token(problema)}." if problema else
+              "Telegram aceptó el aviso. Compruébalo en el chat del bot.")
     elif datos.programar:
         programar()
     elif datos.desprogramar:

@@ -1,8 +1,8 @@
 """Modo demo: una revisión con datos de ejemplo.
 
 No hace ping, no lee AdGuard Home, no usa claves, no escribe estado.json ni el
-historial real, y no envía WhatsApp ni avisos de Windows. Sirve para ver el
-programa en Linux o sin instalar nada más. Las direcciones, las MAC y los
+historial real, y no envía WhatsApp, Telegram ni avisos de Windows. Sirve para
+ver el programa en Linux o sin instalar nada más. Las direcciones, las MAC y los
 dominios son de documentación o terminan en .example.
 """
 import cli
